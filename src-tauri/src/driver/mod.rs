@@ -89,7 +89,7 @@ pub trait Cursor: Send {
 
 #[async_trait]
 pub trait Cancel: Send + Sync {
-    async fn cancel(&self);
+    async fn cancel(&self) -> Result<()>;
 }
 
 /// Run `sql` to completion and return everything (for small results: table pages, DML).
@@ -119,12 +119,13 @@ pub fn update_sql(
     if key.is_empty() {
         return Err("table has no primary key; editing is disabled".into());
     }
+    // SQLite allows NULL in non-INTEGER primary keys, so `IS NULL` could match many rows.
+    if key.iter().any(|(_, v)| v.is_none()) {
+        return Err("row has a NULL primary key value; editing it could change several rows".into());
+    }
     let cond = key
         .iter()
-        .map(|(col, v)| match v {
-            None => format!("{} IS NULL", driver.quote_ident(col)),
-            Some(_) => format!("{} = {}", driver.quote_ident(col), driver.quote_literal(v.as_deref())),
-        })
+        .map(|(col, v)| format!("{} = {}", driver.quote_ident(col), driver.quote_literal(v.as_deref())))
         .collect::<Vec<_>>()
         .join(" AND ");
     Ok(format!(

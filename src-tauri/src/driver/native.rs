@@ -22,8 +22,9 @@ enum Msg {
 
 /// How to stop a statement that is executing on the server.
 pub enum ServerCancel {
-    /// Postgres: `pg_cancel_backend(pid)` from another pooled connection.
-    Postgres(sqlx::PgPool, i32),
+    /// Postgres: `pg_cancel_backend(pid)` over a fresh connection, so cancelling still works
+    /// when every pooled connection is busy running the queries to stop.
+    Postgres(sqlx::postgres::PgConnectOptions, i32),
     /// shortcut: SQLite has no out-of-band cancel through sqlx, so we only abort the task;
     /// that stops between rows but not inside one long step. Upgrade via sqlite3_interrupt.
     None,
@@ -159,18 +160,29 @@ impl Cursor for NativeCursor {
 
 #[async_trait]
 impl Cancel for NativeCancel {
-    async fn cancel(&self) {
+    async fn cancel(&self) -> Result<()> {
         // Once the task has finished, the connection (and its pid) may serve someone else.
         if self.task.is_finished() {
-            return;
+            return Ok(());
         }
         match &self.server {
             // The statement then fails with "canceling statement due to user request" and the
             // task ends cleanly, leaving the connection in a usable state.
-            ServerCancel::Postgres(pool, pid) => {
-                let _ = sqlx::query("SELECT pg_cancel_backend($1)").bind(pid).execute(pool).await;
+            ServerCancel::Postgres(opts, pid) => {
+                use sqlx::Connection;
+                let mut conn = sqlx::PgConnection::connect_with(opts).await.map_err(|e| format!("cancel failed: {e}"))?;
+                let sent: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
+                    .bind(pid)
+                    .fetch_one(&mut conn)
+                    .await
+                    .map_err(|e| format!("cancel failed: {e}"))?;
+                let _ = conn.close().await;
+                if !sent && !self.task.is_finished() {
+                    return Err("cancel failed: server did not accept the request".into());
+                }
             }
             ServerCancel::None => self.task.abort(),
         }
+        Ok(())
     }
 }

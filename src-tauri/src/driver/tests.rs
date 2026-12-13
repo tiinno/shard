@@ -86,7 +86,7 @@ async fn cancel_stops_an_endless_query() {
         .await
         .unwrap();
     assert_eq!(cur.fetch(10).await.unwrap().rows.len(), 10);
-    cur.canceller().cancel().await;
+    cur.canceller().cancel().await.unwrap();
     let drained = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             match cur.fetch(10_000).await {
@@ -117,6 +117,9 @@ async fn generated_update_round_trips() {
     let null_sql = update_sql(&db, "main", "person", "score", None, &key).unwrap();
     assert!(null_sql.contains("\"score\" = NULL"));
     assert!(update_sql(&db, "main", "log", "msg", Some("x"), &[]).is_err());
+    // A NULL key value could match several rows in SQLite, so it is refused.
+    let null_key = vec![("id".to_string(), None)];
+    assert!(update_sql(&db, "main", "person", "name", Some("x"), &null_key).unwrap_err().contains("NULL"));
 }
 
 /// Runs only with DBCRAFT_PG_URL set, e.g. postgres://postgres:pw@localhost:54329/postgres
@@ -154,11 +157,25 @@ async fn postgres_smoke() {
     let cancel = cur.canceller();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        cancel.cancel().await;
+        cancel.cancel().await.unwrap();
     });
     let started = std::time::Instant::now();
     let e = cur.fetch(10).await.unwrap_err();
     assert!(e.contains("cancel"), "{e}");
     assert!(started.elapsed() < Duration::from_secs(5));
+    // Cancel must still work when every pooled connection (max 5) is busy.
+    let mut cursors = Vec::new();
+    for _ in 0..5 {
+        cursors.push(db.query("SELECT pg_sleep(30)").await.unwrap());
+    }
+    let started = std::time::Instant::now();
+    for c in &cursors {
+        c.canceller().cancel().await.unwrap();
+    }
+    for c in &mut cursors {
+        assert!(c.fetch(1).await.unwrap_err().contains("cancel"));
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+    drop(cursors);
     run_all(&db, "DROP TABLE dbcraft_t").await.unwrap();
 }

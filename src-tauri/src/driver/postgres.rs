@@ -8,6 +8,7 @@ use super::{ColumnInfo, Cursor, Driver, Result};
 
 pub struct Postgres {
     pool: PgPool,
+    opts: PgConnectOptions,
 }
 
 impl Postgres {
@@ -15,10 +16,10 @@ impl Postgres {
         let pool = PgPoolOptions::new()
             .max_connections(5)
             .acquire_timeout(Duration::from_secs(10))
-            .connect_with(opts)
+            .connect_with(opts.clone())
             .await
             .map_err(|e| e.to_string())?;
-        Ok(Self { pool })
+        Ok(Self { pool, opts })
     }
 }
 
@@ -81,7 +82,7 @@ impl Driver for Postgres {
             conn,
             sql.to_owned(),
             |r| r.rows_affected(),
-            ServerCancel::Postgres(self.pool.clone(), pid),
+            ServerCancel::Postgres(self.opts.clone(), pid),
         )))
     }
 

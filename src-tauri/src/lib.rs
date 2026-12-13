@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{Manager, State};
+use tokio::sync::OnceCell;
 
 use driver::{Cancel, Column, ColumnInfo, Cursor, Driver, Page, Result};
 use store::{ConnConfig, Store, Target};
@@ -18,26 +19,29 @@ struct OpenCursor {
 
 struct App {
     store: Store,
-    /// Connected drivers by connection id; connecting is lazy, on first use.
-    drivers: tokio::sync::Mutex<HashMap<String, Arc<dyn Driver>>>,
+    /// Connected drivers by connection id; connecting is lazy, on first use. Each connection
+    /// has its own cell so a slow or unreachable server never blocks the others.
+    drivers: Mutex<HashMap<String, Arc<OnceCell<Arc<dyn Driver>>>>>,
     cursors: Mutex<HashMap<u64, OpenCursor>>,
     next_cursor: AtomicU64,
 }
 
 impl App {
     async fn driver(&self, id: &str) -> Result<Arc<dyn Driver>> {
-        let mut drivers = self.drivers.lock().await;
-        if let Some(d) = drivers.get(id) {
-            return Ok(d.clone());
-        }
-        let conf = self.store.get(id)?;
-        let d = store::open(&conf.target, self.store.password(id)?).await?;
-        drivers.insert(id.to_owned(), d.clone());
-        Ok(d)
+        let cell = self.drivers.lock().unwrap().entry(id.to_owned()).or_default().clone();
+        // A failed connect leaves the cell empty, so the next call retries.
+        let d = cell
+            .get_or_try_init(|| async {
+                let conf = self.store.get(id)?;
+                store::open(&conf.target, self.store.password(id)?).await
+            })
+            .await?;
+        Ok(d.clone())
     }
 
     async fn disconnect(&self, id: &str) {
-        if let Some(d) = self.drivers.lock().await.remove(id) {
+        let cell = self.drivers.lock().unwrap().remove(id);
+        if let Some(d) = cell.and_then(|c| c.get().cloned()) {
             d.close().await;
         }
     }
@@ -59,8 +63,14 @@ fn list_connections(app: State<'_, App>) -> Result<Vec<ConnConfig>> {
 }
 
 #[tauri::command]
-fn save_connection(app: State<'_, App>, name: String, target: Target, password: Option<String>) -> Result<ConnConfig> {
-    app.store.add(name, target, password)
+fn save_connection(
+    app: State<'_, App>,
+    name: String,
+    env: Option<String>,
+    target: Target,
+    password: Option<String>,
+) -> Result<ConnConfig> {
+    app.store.add(name, env, target, password)
 }
 
 #[tauri::command]
@@ -118,20 +128,20 @@ async fn fetch_more(app: State<'_, App>, query_id: u64, page_size: usize) -> Res
 #[tauri::command]
 async fn cancel_query(app: State<'_, App>, query_id: u64) -> Result<()> {
     let cancel = app.cursors.lock().unwrap().get(&query_id).map(|c| c.cancel.clone());
-    if let Some(c) = cancel {
-        c.cancel().await;
+    match cancel {
+        Some(c) => c.cancel().await,
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Stop and forget a cursor the UI no longer shows (new query run, tab closed).
 #[tauri::command]
 async fn close_query(app: State<'_, App>, query_id: u64) -> Result<()> {
     let open = app.cursors.lock().unwrap().remove(&query_id);
-    if let Some(open) = open {
-        open.cancel.cancel().await;
+    match open {
+        Some(open) => open.cancel.cancel().await,
+        None => Ok(()),
     }
-    Ok(())
 }
 
 #[derive(Serialize)]

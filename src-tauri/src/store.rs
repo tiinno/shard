@@ -22,6 +22,9 @@ pub enum Target {
 pub struct ConnConfig {
     pub id: String,
     pub name: String,
+    /// "dev" | "staging" | "prod"; drives the colour tag and write warnings in the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
     #[serde(flatten)]
     pub target: Target,
 }
@@ -55,13 +58,18 @@ impl Store {
         self.list()?.into_iter().find(|c| c.id == id).ok_or_else(|| format!("unknown connection {id}"))
     }
 
-    pub fn add(&self, name: String, target: Target, password: Option<String>) -> Result<ConnConfig> {
+    pub fn add(&self, name: String, env: Option<String>, target: Target, password: Option<String>) -> Result<ConnConfig> {
         let (target, password) = split_password(target, password)?;
+        // Never derive the name from user input that may still hold a password (e.g. a pasted URL).
+        let name = match name.trim() {
+            "" => default_name(&target),
+            n => n.to_owned(),
+        };
         let id = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
         if let Some(pw) = &password {
             keychain(&id)?.set_password(pw).map_err(|e| e.to_string())?;
         }
-        let conn = ConnConfig { id, name, target };
+        let conn = ConnConfig { id, name, env: env.filter(|e| !e.is_empty()), target };
         let mut all = self.list()?;
         all.push(conn.clone());
         self.write(&all)?;
@@ -84,6 +92,20 @@ impl Store {
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
+    }
+}
+
+/// "user@host/db" for Postgres, the file name for SQLite; built from the sanitized target.
+pub fn default_name(target: &Target) -> String {
+    match target {
+        Target::Postgres { url } => match url::Url::parse(url) {
+            Ok(u) => format!("{}@{}{}", u.username(), u.host_str().unwrap_or("?"), u.path()),
+            Err(_) => "postgres".into(),
+        },
+        Target::Sqlite { path } => std::path::Path::new(path)
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.clone()),
     }
 }
 
@@ -133,5 +155,12 @@ mod tests {
 
         let (_, pw) = split_password(Target::Postgres { url: "postgres://bob:x@db/app".into() }, Some("typed".into())).unwrap();
         assert_eq!(pw.as_deref(), Some("typed"));
+    }
+
+    #[test]
+    fn default_name_never_contains_the_password() {
+        let (t, _) = split_password(Target::Postgres { url: "postgres://bob:secret@db:5432/app".into() }, None).unwrap();
+        assert_eq!(default_name(&t), "bob@db/app");
+        assert_eq!(default_name(&Target::Sqlite { path: "/tmp/x/sample.db".into() }), "sample.db");
     }
 }
