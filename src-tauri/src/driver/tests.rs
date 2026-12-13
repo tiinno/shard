@@ -109,7 +109,9 @@ async fn generated_update_round_trips() {
     let sql = update_sql(&db, "main", "person", "name", Some("D'Arcy \"Jr\""), &key).unwrap();
     assert_eq!(sql, r#"UPDATE "main"."person" SET "name" = 'D''Arcy "Jr"' WHERE "id" = '2'"#);
     assert_eq!(run_all(&db, &sql).await.unwrap().rows_affected, 1);
-    let page = run_all(&db, &db.select_page_sql("main", "person", 1, 1)).await.unwrap();
+    let page_sql = db.select_page_sql("main", "person", &["id".into()], 1, 1);
+    assert_eq!(page_sql, r#"SELECT * FROM "main"."person" ORDER BY "id" LIMIT 1 OFFSET 1"#);
+    let page = run_all(&db, &page_sql).await.unwrap();
     assert_eq!(page.rows[0][1].as_deref(), Some("D'Arcy \"Jr\""));
 
     let null_sql = update_sql(&db, "main", "person", "score", None, &key).unwrap();

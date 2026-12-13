@@ -143,7 +143,8 @@ struct TablePage {
 #[tauri::command]
 async fn table_page(app: State<'_, App>, id: String, schema: String, table: String, limit: u64, offset: u64) -> Result<TablePage> {
     let d = app.driver(&id).await?;
-    let page = driver::run_all(d.as_ref(), &d.select_page_sql(&schema, &table, limit, offset)).await?;
+    let pk: Vec<String> = d.columns(&schema, &table).await?.into_iter().filter(|c| c.primary_key).map(|c| c.name).collect();
+    let page = driver::run_all(d.as_ref(), &d.select_page_sql(&schema, &table, &pk, limit, offset)).await?;
     Ok(TablePage { columns: page.columns, rows: page.rows })
 }
 

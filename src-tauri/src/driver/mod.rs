@@ -63,9 +63,16 @@ pub trait Driver: Send + Sync {
         }
     }
 
-    fn select_page_sql(&self, schema: &str, table: &str, limit: u64, offset: u64) -> String {
+    /// Pages are ordered by `order_by` (the primary key) so they stay stable across edits.
+    fn select_page_sql(&self, schema: &str, table: &str, order_by: &[String], limit: u64, offset: u64) -> String {
+        let order = if order_by.is_empty() {
+            String::new()
+        } else {
+            let cols: Vec<_> = order_by.iter().map(|c| self.quote_ident(c)).collect();
+            format!(" ORDER BY {}", cols.join(", "))
+        };
         format!(
-            "SELECT * FROM {}.{} LIMIT {limit} OFFSET {offset}",
+            "SELECT * FROM {}.{}{order} LIMIT {limit} OFFSET {offset}",
             self.quote_ident(schema),
             self.quote_ident(table)
         )
