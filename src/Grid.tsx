@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import DataEditor, { GridCell, GridCellKind, GridSelection, Item, Rectangle, Theme } from "@glideapps/glide-data-grid";
+import DataEditor, { DrawHeaderCallback, GridCell, GridCellKind, GridSelection, Item, Rectangle, Theme } from "@glideapps/glide-data-grid";
 import "@glideapps/glide-data-grid/dist/index.css";
 import type { Column, Row } from "./api";
 
@@ -50,8 +50,32 @@ export function Grid({ columns, rows, version, canEdit, onEdit, onNearEnd, onSel
   useEffect(() => setWidths({}), [columns]);
 
   const gridColumns = useMemo(
-    () => columns.map((c, i) => ({ title: c.name, id: `${i}`, width: widths[i] ?? 160 })),
+    () => columns.map((c, i) => ({ title: c.name, id: `${i}`, width: widths[i] ?? 180 })),
     [columns, widths],
+  );
+
+  // Column type after the name, muted, as in the design.
+  const drawHeader = useCallback(
+    (a: Parameters<DrawHeaderCallback>[0], drawContent: () => void) => {
+      drawContent();
+      const type = columns[a.columnIndex]?.type_name;
+      if (!type) return;
+      const { ctx, rect } = a;
+      ctx.save();
+      ctx.font = `600 12px ${theme.fontFamily}`;
+      const x = rect.x + 8 + ctx.measureText(a.column.title).width + 6;
+      if (x < rect.x + rect.width - 8) {
+        ctx.beginPath();
+        ctx.rect(rect.x, rect.y, rect.width - 4, rect.height);
+        ctx.clip();
+        ctx.font = `11px ${theme.fontFamily}`;
+        ctx.fillStyle = "#8A919C";
+        ctx.textBaseline = "middle";
+        ctx.fillText(type.toLowerCase(), x, rect.y + rect.height / 2);
+      }
+      ctx.restore();
+    },
+    [columns],
   );
 
   const getCellContent = useCallback(
@@ -96,6 +120,7 @@ export function Grid({ columns, rows, version, canEdit, onEdit, onNearEnd, onSel
         onSelectCell?.(s.current?.cell ?? null);
       }}
       onColumnResize={(_, w, i) => setWidths((x) => ({ ...x, [i]: w }))}
+      drawHeader={drawHeader}
       onVisibleRegionChanged={onVisibleRegionChanged}
       onCellEdited={onEdit ? ([col, row], cell) => cell.kind === GridCellKind.Text && onEdit(row, col, cell.data) : undefined}
     />

@@ -33,7 +33,7 @@ export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) 
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [capped, setCapped] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
+  const [showHistory, setShowHistory] = useState(true);
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
   const [historyFilter, setHistoryFilter] = useState("");
 
@@ -294,7 +294,7 @@ export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) 
         <aside className="history" aria-label="Query history">
           <div className="history-head">
             <b>History</b>
-            <span className="muted">{conn.name} · last 200</span>
+            <span className="muted">this connection · 200 max</span>
           </div>
           <input aria-label="Search history" placeholder="Search history…" value={historyFilter} onChange={(e) => setHistoryFilter(e.target.value)} />
           <div className="history-list">
@@ -302,8 +302,9 @@ export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) 
             {shown.map((h) => (
               <button key={h.at + h.sql} className="history-item" onClick={() => insert(h.sql)} title="Add to the editor">
                 <code>{h.sql}</code>
-                <span className="muted">
-                  <span className={`st-${h.status === "ok" ? "ok" : h.status === "error" ? "err" : "run"}`}>{h.status}</span> · {h.detail} · {ago(h.at)}
+                <span className="history-meta">
+                  <span className={`st-${h.status === "ok" ? "ok" : h.status === "error" ? "err" : "run"}`}>{h.status}</span>
+                  <span>{h.detail} · {ago(h.at)}</span>
                 </span>
               </button>
             ))}

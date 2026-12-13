@@ -1,4 +1,4 @@
-import { ReactNode, useState } from "react";
+import { createContext, ReactNode, useContext, useState } from "react";
 import { api, ConnConfig, Env, Target } from "./api";
 import { EnvTag } from "./env";
 import { Modal } from "./Modal";
@@ -59,9 +59,19 @@ function Node(props: { label: ReactNode; title?: string; load?: () => Promise<Re
   );
 }
 
-export function ConnectionTree(props: { conns: ConnConfig[]; open: Open; onDelete: (c: ConnConfig) => void; onDisconnect: (c: ConnConfig) => void }) {
+const Filter = createContext("");
+
+/** A table row that hides itself when it doesn't match the explorer filter. */
+function TableNode(props: Parameters<typeof Node>[0] & { name: string }) {
+  const filter = useContext(Filter).trim().toLowerCase();
+  if (filter && !props.name.toLowerCase().includes(filter)) return null;
+  return <Node {...props} />;
+}
+
+export function ConnectionTree(props: { conns: ConnConfig[]; filter: string; open: Open; onDelete: (c: ConnConfig) => void; onDisconnect: (c: ConnConfig) => void }) {
   const { open } = props;
   return (
+    <Filter.Provider value={props.filter}>
     <ul className="tree" role="tree" aria-label="Connections">
       {props.conns.map((c) => (
         <Node
@@ -94,9 +104,10 @@ export function ConnectionTree(props: { conns: ConnConfig[]; open: Open; onDelet
                 label={s}
                 load={async () =>
                   (await api.tables(c.id, s)).map((t) => (
-                    <Node
+                    <TableNode
                       key={t}
-                      label={<>▦ {t}</>}
+                      name={t}
+                      label={t}
                       title="Open data (double-click for columns)"
                       onOpen={() => open.table(c, s, t)}
                       load={async () =>
@@ -121,6 +132,7 @@ export function ConnectionTree(props: { conns: ConnConfig[]; open: Open; onDelet
         />
       ))}
     </ul>
+    </Filter.Provider>
   );
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ConnConfig } from "./api";
-import { EnvTag } from "./env";
+import { ENV_LABEL, EnvTag } from "./env";
 import { ConnectionDialog, ConnectionTree } from "./Sidebar";
 import { SqlTab } from "./SqlTab";
 import { TableTab } from "./TableTab";
@@ -17,6 +17,8 @@ export default function App() {
   const [active, setActive] = useState("");
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState("");
+  const [filter, setFilter] = useState("");
+  const [treeKey, setTreeKey] = useState(0);
 
   useEffect(() => {
     api.listConnections().then(setConns, (e) => setError(String(e)));
@@ -77,18 +79,45 @@ export default function App() {
 
   return (
     <div className={`app env-frame-${activeConn?.env ?? "none"}`}>
-      <aside>
-        <div className="aside-head">
-          <span>Connections</span>
-          <button onClick={() => setAdding(true)}>+ New</button>
+      <header className="topbar">
+        <span className="brand">db-craft</span>
+        <span className="sep" />
+        {activeConn ? (
+          <span className="conn-chip" title={activeConn.kind === "postgres" ? activeConn.url : activeConn.path}>
+            <EnvTag env={activeConn.env} badge={false} />
+            {activeConn.name}
+            {activeConn.env && <span className={`badge env-${activeConn.env}`}>{ENV_LABEL[activeConn.env]}</span>}
+          </span>
+        ) : (
+          <span className="muted">No tab open</span>
+        )}
+      </header>
+      <div className="workspace">
+      <nav className="explorer" aria-label="Database explorer">
+        <div className="explorer-head">
+          <span>Explorer</span>
+          <button className="icon-btn" aria-label="Refresh schema" title="Refresh schema" onClick={() => setTreeKey((k) => k + 1)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8" /><path d="M21 3v5h-5" /></svg>
+          </button>
+          <button className="icon-btn" aria-label="New connection" title="New connection" onClick={() => setAdding(true)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+          </button>
+        </div>
+        <div className="explorer-filter">
+          <input aria-label="Filter tables" placeholder="Filter tables…" value={filter} onChange={(e) => setFilter(e.target.value)} />
         </div>
         {error && (
           <pre className="error small" onClick={() => setError("")} title="Click to dismiss">
             {error}
           </pre>
         )}
-        <ConnectionTree conns={conns} open={open} onDelete={remove} onDisconnect={disconnect} />
-      </aside>
+        {conns.length === 0 && (
+          <div className="muted pad">
+            No connections yet. <button onClick={() => setAdding(true)}>Add connection</button>
+          </div>
+        )}
+        <ConnectionTree key={treeKey} conns={conns} filter={filter} open={open} onDelete={remove} onDisconnect={disconnect} />
+      </nav>
       <main>
         <div className="tabs" role="tablist">
           {tabs.map((t) => {
@@ -123,6 +152,7 @@ export default function App() {
           );
         })}
       </main>
+      </div>
       {adding && (
         <ConnectionDialog
           onClose={() => setAdding(false)}
