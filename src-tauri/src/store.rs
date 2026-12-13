@@ -1,0 +1,137 @@
+//! Saved connections: settings in a JSON file, passwords only in the OS keychain.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use sqlx::postgres::PgConnectOptions;
+
+use crate::driver::{Driver, Result, postgres::Postgres, sqlite::Sqlite};
+
+const KEYCHAIN_SERVICE: &str = "dev.dbcraft.app";
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Target {
+    /// URL without a password, e.g. postgres://user@host:5432/db?sslmode=prefer
+    Postgres { url: String },
+    Sqlite { path: String },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ConnConfig {
+    pub id: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub target: Target,
+}
+
+pub struct Store {
+    path: PathBuf,
+}
+
+impl Store {
+    pub fn new(dir: &Path) -> Self {
+        Self { path: dir.join("connections.json") }
+    }
+
+    pub fn list(&self) -> Result<Vec<ConnConfig>> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn write(&self, all: &[ConnConfig]) -> Result<()> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let json = serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?;
+        std::fs::write(&self.path, json).map_err(|e| e.to_string())
+    }
+
+    pub fn get(&self, id: &str) -> Result<ConnConfig> {
+        self.list()?.into_iter().find(|c| c.id == id).ok_or_else(|| format!("unknown connection {id}"))
+    }
+
+    pub fn add(&self, name: String, target: Target, password: Option<String>) -> Result<ConnConfig> {
+        let (target, password) = split_password(target, password)?;
+        let id = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        if let Some(pw) = &password {
+            keychain(&id)?.set_password(pw).map_err(|e| e.to_string())?;
+        }
+        let conn = ConnConfig { id, name, target };
+        let mut all = self.list()?;
+        all.push(conn.clone());
+        self.write(&all)?;
+        Ok(conn)
+    }
+
+    pub fn delete(&self, id: &str) -> Result<()> {
+        let mut all = self.list()?;
+        all.retain(|c| c.id != id);
+        self.write(&all)?;
+        match keychain(id)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub fn password(&self, id: &str) -> Result<Option<String>> {
+        match keychain(id)?.get_password() {
+            Ok(pw) => Ok(Some(pw)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+fn keychain(id: &str) -> Result<keyring::Entry> {
+    keyring::Entry::new(KEYCHAIN_SERVICE, id).map_err(|e| e.to_string())
+}
+
+/// Move any password embedded in a Postgres URL out of it, so it never reaches disk.
+/// An explicit `password` wins over the one in the URL.
+pub fn split_password(target: Target, password: Option<String>) -> Result<(Target, Option<String>)> {
+    let password = password.filter(|p| !p.is_empty());
+    match target {
+        Target::Postgres { url } => {
+            let mut parsed = url::Url::parse(url.trim()).map_err(|e| format!("invalid URL: {e}"))?;
+            let in_url = parsed
+                .password()
+                .map(|p| percent_encoding::percent_decode_str(p).decode_utf8_lossy().into_owned());
+            parsed.set_password(None).map_err(|_| "URL cannot hold credentials".to_string())?;
+            Ok((Target::Postgres { url: parsed.into() }, password.or(in_url)))
+        }
+        t => Ok((t, password)),
+    }
+}
+
+pub async fn open(target: &Target, password: Option<String>) -> Result<Arc<dyn Driver>> {
+    Ok(match target {
+        Target::Postgres { url } => {
+            let mut opts: PgConnectOptions = url.parse().map_err(|e: sqlx::Error| e.to_string())?;
+            if let Some(pw) = password {
+                opts = opts.password(&pw);
+            }
+            Arc::new(Postgres::connect(opts.application_name("db-craft")).await?)
+        }
+        Target::Sqlite { path } => Arc::new(Sqlite::open_file(path).await?),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_password_from_postgres_url() {
+        let (t, pw) = split_password(Target::Postgres { url: "postgres://bob:p%40ss@db:5432/app".into() }, None).unwrap();
+        assert!(matches!(t, Target::Postgres { ref url } if url == "postgres://bob@db:5432/app"));
+        assert_eq!(pw.as_deref(), Some("p@ss"));
+
+        let (_, pw) = split_password(Target::Postgres { url: "postgres://bob:x@db/app".into() }, Some("typed".into())).unwrap();
+        assert_eq!(pw.as_deref(), Some("typed"));
+    }
+}

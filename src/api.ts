@@ -1,0 +1,29 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type Column = { name: string; type_name: string };
+export type ColumnInfo = { name: string; data_type: string; nullable: boolean; primary_key: boolean };
+export type Row = (string | null)[];
+export type Page = { columns: Column[]; rows: Row[]; done: boolean; rows_affected: number };
+export type Target = { kind: "postgres"; url: string } | { kind: "sqlite"; path: string };
+export type ConnConfig = { id: string; name: string } & Target;
+
+export const api = {
+  listConnections: () => invoke<ConnConfig[]>("list_connections"),
+  saveConnection: (name: string, target: Target, password?: string) =>
+    invoke<ConnConfig>("save_connection", { name, target, password }),
+  deleteConnection: (id: string) => invoke<void>("delete_connection", { id }),
+  disconnect: (id: string) => invoke<void>("disconnect", { id }),
+  testConnection: (target: Target, password?: string) => invoke<string>("test_connection", { target, password }),
+  schemas: (id: string) => invoke<string[]>("schemas", { id }),
+  tables: (id: string, schema: string) => invoke<string[]>("tables", { id, schema }),
+  columns: (id: string, schema: string, table: string) => invoke<ColumnInfo[]>("columns", { id, schema, table }),
+  runQuery: (id: string, sql: string) => invoke<number>("run_query", { id, sql }),
+  fetchMore: (queryId: number, pageSize: number) => invoke<Page>("fetch_more", { queryId, pageSize }),
+  cancelQuery: (queryId: number) => invoke<void>("cancel_query", { queryId }),
+  closeQuery: (queryId: number) => invoke<void>("close_query", { queryId }),
+  tablePage: (id: string, schema: string, table: string, limit: number, offset: number) =>
+    invoke<{ columns: Column[]; rows: Row[] }>("table_page", { id, schema, table, limit, offset }),
+  updateSql: (id: string, schema: string, table: string, column: string, value: string | null, key: [string, string | null][]) =>
+    invoke<string>("update_sql", { id, schema, table, column, value, key }),
+  execute: (id: string, sql: string) => invoke<number>("execute", { id, sql }),
+};

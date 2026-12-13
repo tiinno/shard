@@ -1,8 +1,203 @@
 pub mod driver;
+pub mod store;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use tauri::{Manager, State};
+
+use driver::{Cancel, Column, ColumnInfo, Cursor, Driver, Page, Result};
+use store::{ConnConfig, Store, Target};
+
+struct OpenCursor {
+    cursor: Arc<tokio::sync::Mutex<Box<dyn Cursor>>>,
+    cancel: Arc<dyn Cancel>,
+}
+
+struct App {
+    store: Store,
+    /// Connected drivers by connection id; connecting is lazy, on first use.
+    drivers: tokio::sync::Mutex<HashMap<String, Arc<dyn Driver>>>,
+    cursors: Mutex<HashMap<u64, OpenCursor>>,
+    next_cursor: AtomicU64,
+}
+
+impl App {
+    async fn driver(&self, id: &str) -> Result<Arc<dyn Driver>> {
+        let mut drivers = self.drivers.lock().await;
+        if let Some(d) = drivers.get(id) {
+            return Ok(d.clone());
+        }
+        let conf = self.store.get(id)?;
+        let d = store::open(&conf.target, self.store.password(id)?).await?;
+        drivers.insert(id.to_owned(), d.clone());
+        Ok(d)
+    }
+
+    async fn disconnect(&self, id: &str) {
+        if let Some(d) = self.drivers.lock().await.remove(id) {
+            d.close().await;
+        }
+    }
+
+    async fn fetch(&self, query_id: u64, max: usize) -> Result<Page> {
+        let cursor = self.cursors.lock().unwrap().get(&query_id).map(|c| c.cursor.clone());
+        let Some(cursor) = cursor else { return Err("query is closed".into()) };
+        let page = cursor.lock().await.fetch(max).await;
+        if page.as_ref().map_or(true, |p| p.done) {
+            self.cursors.lock().unwrap().remove(&query_id);
+        }
+        page
+    }
+}
+
+#[tauri::command]
+fn list_connections(app: State<'_, App>) -> Result<Vec<ConnConfig>> {
+    app.store.list()
+}
+
+#[tauri::command]
+fn save_connection(app: State<'_, App>, name: String, target: Target, password: Option<String>) -> Result<ConnConfig> {
+    app.store.add(name, target, password)
+}
+
+#[tauri::command]
+async fn delete_connection(app: State<'_, App>, id: String) -> Result<()> {
+    app.disconnect(&id).await;
+    app.store.delete(&id)
+}
+
+#[tauri::command]
+async fn disconnect(app: State<'_, App>, id: String) -> Result<()> {
+    app.disconnect(&id).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn test_connection(target: Target, password: Option<String>) -> Result<String> {
+    let (target, password) = store::split_password(target, password)?;
+    let d = store::open(&target, password).await?;
+    let schemas = d.schemas().await;
+    d.close().await;
+    Ok(format!("Connected: {} schema(s)", schemas?.len()))
+}
+
+#[tauri::command]
+async fn schemas(app: State<'_, App>, id: String) -> Result<Vec<String>> {
+    app.driver(&id).await?.schemas().await
+}
+
+#[tauri::command]
+async fn tables(app: State<'_, App>, id: String, schema: String) -> Result<Vec<String>> {
+    app.driver(&id).await?.tables(&schema).await
+}
+
+#[tauri::command]
+async fn columns(app: State<'_, App>, id: String, schema: String, table: String) -> Result<Vec<ColumnInfo>> {
+    app.driver(&id).await?.columns(&schema, &table).await
+}
+
+/// Start a query and return its id at once, so the UI can cancel while the first page is pending.
+#[tauri::command]
+async fn run_query(app: State<'_, App>, id: String, sql: String) -> Result<u64> {
+    let cursor = app.driver(&id).await?.query(&sql).await?;
+    let query_id = app.next_cursor.fetch_add(1, Ordering::Relaxed);
+    let cancel = cursor.canceller();
+    let cursor = Arc::new(tokio::sync::Mutex::new(cursor));
+    app.cursors.lock().unwrap().insert(query_id, OpenCursor { cursor, cancel });
+    Ok(query_id)
+}
+
+#[tauri::command]
+async fn fetch_more(app: State<'_, App>, query_id: u64, page_size: usize) -> Result<Page> {
+    app.fetch(query_id, page_size).await
+}
+
+#[tauri::command]
+async fn cancel_query(app: State<'_, App>, query_id: u64) -> Result<()> {
+    let cancel = app.cursors.lock().unwrap().get(&query_id).map(|c| c.cancel.clone());
+    if let Some(c) = cancel {
+        c.cancel().await;
+    }
+    Ok(())
+}
+
+/// Stop and forget a cursor the UI no longer shows (new query run, tab closed).
+#[tauri::command]
+async fn close_query(app: State<'_, App>, query_id: u64) -> Result<()> {
+    let open = app.cursors.lock().unwrap().remove(&query_id);
+    if let Some(open) = open {
+        open.cancel.cancel().await;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct TablePage {
+    columns: Vec<Column>,
+    rows: Vec<driver::Row>,
+}
+
+#[tauri::command]
+async fn table_page(app: State<'_, App>, id: String, schema: String, table: String, limit: u64, offset: u64) -> Result<TablePage> {
+    let d = app.driver(&id).await?;
+    let page = driver::run_all(d.as_ref(), &d.select_page_sql(&schema, &table, limit, offset)).await?;
+    Ok(TablePage { columns: page.columns, rows: page.rows })
+}
+
+#[tauri::command]
+async fn update_sql(
+    app: State<'_, App>,
+    id: String,
+    schema: String,
+    table: String,
+    column: String,
+    value: Option<String>,
+    key: Vec<(String, Option<String>)>,
+) -> Result<String> {
+    let d = app.driver(&id).await?;
+    driver::update_sql(d.as_ref(), &schema, &table, &column, value.as_deref(), &key)
+}
+
+/// Run statements to completion and report rows affected (used to apply reviewed edits).
+#[tauri::command]
+async fn execute(app: State<'_, App>, id: String, sql: String) -> Result<u64> {
+    let d = app.driver(&id).await?;
+    Ok(driver::run_all(d.as_ref(), &sql).await?.rows_affected)
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            let dir = app.path().app_config_dir()?;
+            app.manage(App {
+                store: Store::new(&dir),
+                drivers: Default::default(),
+                cursors: Default::default(),
+                next_cursor: AtomicU64::new(1),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_connections,
+            save_connection,
+            delete_connection,
+            disconnect,
+            test_connection,
+            schemas,
+            tables,
+            columns,
+            run_query,
+            fetch_more,
+            cancel_query,
+            close_query,
+            table_page,
+            update_sql,
+            execute,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
