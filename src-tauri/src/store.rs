@@ -46,6 +46,28 @@ impl Store {
         }
     }
 
+    /// Connections saved before `?password=` was handled may still carry one on disk:
+    /// move it to the Keychain (unless one is stored already) and rewrite the file.
+    pub fn migrate(&self) -> Result<()> {
+        let mut all = self.list()?;
+        let mut changed = false;
+        for c in &mut all {
+            let (target, pw) = split_password(c.target.clone(), None)?;
+            let (Target::Postgres { url: old }, Target::Postgres { url: new }) = (&c.target, &target) else { continue };
+            if old == new {
+                continue;
+            }
+            if let Some(pw) = pw {
+                if self.password(&c.id)?.is_none() {
+                    keychain(&c.id)?.set_password(&pw).map_err(|e| e.to_string())?;
+                }
+            }
+            c.target = target;
+            changed = true;
+        }
+        if changed { self.write(&all) } else { Ok(()) }
+    }
+
     fn write(&self, all: &[ConnConfig]) -> Result<()> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -113,18 +135,27 @@ fn keychain(id: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(KEYCHAIN_SERVICE, id).map_err(|e| e.to_string())
 }
 
-/// Move any password embedded in a Postgres URL out of it, so it never reaches disk.
-/// An explicit `password` wins over the one in the URL.
+/// Move any password embedded in a Postgres URL (`user:pass@` or `?password=`) out of it,
+/// so it never reaches disk. An explicit `password` wins, then userinfo, then the query.
 pub fn split_password(target: Target, password: Option<String>) -> Result<(Target, Option<String>)> {
     let password = password.filter(|p| !p.is_empty());
     match target {
         Target::Postgres { url } => {
             let mut parsed = url::Url::parse(url.trim()).map_err(|e| format!("invalid URL: {e}"))?;
-            let in_url = parsed
+            let in_userinfo = parsed
                 .password()
                 .map(|p| percent_encoding::percent_decode_str(p).decode_utf8_lossy().into_owned());
             parsed.set_password(None).map_err(|_| "URL cannot hold credentials".to_string())?;
-            Ok((Target::Postgres { url: parsed.into() }, password.or(in_url)))
+            let (in_query, rest): (Vec<_>, Vec<_>) =
+                parsed.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).partition(|(k, _)| k == "password");
+            if !in_query.is_empty() {
+                parsed.set_query(None);
+                if !rest.is_empty() {
+                    parsed.query_pairs_mut().extend_pairs(&rest);
+                }
+            }
+            let in_query = in_query.into_iter().map(|(_, v)| v).find(|v| !v.is_empty());
+            Ok((Target::Postgres { url: parsed.into() }, password.or(in_userinfo).or(in_query)))
         }
         t => Ok((t, password)),
     }
@@ -155,6 +186,27 @@ mod tests {
 
         let (_, pw) = split_password(Target::Postgres { url: "postgres://bob:x@db/app".into() }, Some("typed".into())).unwrap();
         assert_eq!(pw.as_deref(), Some("typed"));
+    }
+
+    #[test]
+    fn strips_password_query_parameter() {
+        let (t, pw) =
+            split_password(Target::Postgres { url: "postgres://bob@db/app?sslmode=require&password=s%26cret".into() }, None).unwrap();
+        assert!(matches!(t, Target::Postgres { ref url } if url == "postgres://bob@db/app?sslmode=require"));
+        assert_eq!(pw.as_deref(), Some("s&cret"));
+
+        let (t, pw) = split_password(Target::Postgres { url: "postgres://bob@db/app?password=q".into() }, None).unwrap();
+        assert!(matches!(t, Target::Postgres { ref url } if url == "postgres://bob@db/app"));
+        assert_eq!(pw.as_deref(), Some("q"));
+
+        // Userinfo wins over the query; both are removed.
+        let (t, pw) = split_password(Target::Postgres { url: "postgres://bob:u@db/app?password=q".into() }, None).unwrap();
+        assert!(matches!(t, Target::Postgres { ref url } if url == "postgres://bob@db/app"));
+        assert_eq!(pw.as_deref(), Some("u"));
+
+        // URLs without a password are left exactly as they were.
+        let (t, _) = split_password(Target::Postgres { url: "postgres://bob@db/app?sslmode=disable".into() }, None).unwrap();
+        assert!(matches!(t, Target::Postgres { ref url } if url == "postgres://bob@db/app?sslmode=disable"));
     }
 
     #[test]

@@ -184,8 +184,12 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
+            let store = Store::new(&dir);
+            if let Err(e) = store.migrate() {
+                eprintln!("db-craft: could not move saved URL passwords to the Keychain: {e}");
+            }
             app.manage(App {
-                store: Store::new(&dir),
+                store,
                 drivers: Default::default(),
                 cursors: Default::default(),
                 next_cursor: AtomicU64::new(1),

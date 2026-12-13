@@ -46,7 +46,7 @@ export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) 
   const describe = (done: boolean, affected: number, hasColumns: boolean) => {
     const n = rows.current.length.toLocaleString();
     const total = Math.round(performance.now() - run.current.started);
-    if (!hasColumns && !n) return `${affected.toLocaleString()} row(s) affected · ${total} ms`;
+    if (!hasColumns && !rows.current.length) return `${affected.toLocaleString()} row(s) affected · ${total} ms`;
     if (!done && rows.current.length >= limit.current) return `${n} rows kept (limit) · more available`;
     return `${n} row(s)${done ? "" : " · more available, scroll to load"} · first rows ${run.current.firstMs} ms`;
   };
