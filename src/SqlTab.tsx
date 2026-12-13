@@ -6,7 +6,7 @@ import { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { PostgreSQL, SQLite, SQLNamespace, sql } from "@codemirror/lang-sql";
 import { api, Column, ColumnInfo, ConnConfig, Row } from "./api";
-import { Grid } from "./Grid";
+import { CopyCsvButton, Grid, useCsvRef } from "./Grid";
 import { addHistory, ago, HistoryEntry, loadHistory } from "./history";
 import { statementAt } from "./sqlsplit";
 
@@ -29,6 +29,7 @@ export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) 
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [columns, setColumns] = useState<Column[]>([]);
+  const csvRef = useCsvRef();
   const [version, setVersion] = useState(0);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -260,6 +261,7 @@ export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) 
             Stop <kbd>⌘.</kbd>
           </button>
           <span className="spacer" />
+          {columns.length > 0 && <CopyCsvButton csvRef={csvRef} />}
           <button aria-pressed={showHistory} onClick={() => setShowHistory(!showHistory)}>
             History
           </button>
@@ -287,7 +289,7 @@ export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) 
         </div>
         {error && <pre className="error">{error}</pre>}
         <div className="grid">
-          <Grid columns={columns} rows={rows.current} version={version} onNearEnd={phase === "open" && !capped ? pull : undefined} />
+          <Grid columns={columns} rows={rows.current} version={version} onNearEnd={phase === "open" && !capped ? pull : undefined} csvRef={csvRef} />
         </div>
       </div>
       {showHistory && (

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DataEditor, { DrawHeaderCallback, GridCell, GridCellKind, GridSelection, Item, Rectangle, Theme } from "@glideapps/glide-data-grid";
 import "@glideapps/glide-data-grid/dist/index.css";
 import type { Column, Row } from "./api";
+import { toCsv } from "./csv";
 
 const theme: Partial<Theme> = {
   accentColor: "#4C8DFF",
@@ -42,12 +43,60 @@ type Props = {
   /** Called when the user scrolls close to the last loaded row. */
   onNearEnd?: () => void;
   onSelectCell?: (cell: Item | null) => void;
+  /** Filled with a function that returns the selection (or every loaded row) as CSV. */
+  csvRef?: CsvRef;
 };
 
-export function Grid({ columns, rows, version, canEdit, onEdit, onNearEnd, onSelectCell }: Props) {
+export type CsvRef = MutableRefObject<(() => { csv: string; rows: number }) | undefined>;
+
+export function useCsvRef(): CsvRef {
+  return useRef(undefined);
+}
+
+/** A range of more than one cell, selected rows, or selected columns; otherwise everything loaded. */
+export function CopyCsvButton({ csvRef }: { csvRef: CsvRef }) {
+  const [note, setNote] = useState("");
+  const copy = async () => {
+    const out = csvRef.current?.();
+    if (!out) return;
+    try {
+      await navigator.clipboard.writeText(out.csv);
+      setNote(`Copied ${out.rows.toLocaleString()} row(s)`);
+    } catch (e) {
+      setNote(`Copy failed: ${e}`);
+    }
+    setTimeout(() => setNote(""), 2500);
+  };
+  return (
+    <button onClick={copy} title="Copies the selected cells, rows or columns, or all loaded rows, as CSV">
+      {note || "Copy CSV"}
+    </button>
+  );
+}
+
+export function Grid({ columns, rows, version, canEdit, onEdit, onNearEnd, onSelectCell, csvRef }: Props) {
   const [widths, setWidths] = useState<Record<number, number>>({});
   const [selection, setSelection] = useState<GridSelection | undefined>();
   useEffect(() => setWidths({}), [columns]);
+
+  if (csvRef)
+    csvRef.current = () => {
+      const all = (n: number) => Array.from({ length: n }, (_, i) => i);
+      const span = (start: number, n: number) => all(n).map((i) => start + i);
+      const range = selection?.current?.range;
+      let rowIdx = all(rows.length);
+      let colIdx = all(columns.length);
+      if (range && range.width * range.height > 1) {
+        rowIdx = span(range.y, range.height);
+        colIdx = span(range.x, range.width);
+      } else if (selection?.rows.length) rowIdx = selection.rows.toArray();
+      else if (selection?.columns.length) colIdx = selection.columns.toArray();
+      const csv = toCsv(
+        colIdx.map((c) => columns[c].name),
+        rowIdx.map((r) => colIdx.map((c) => rows[r]?.[c] ?? null)),
+      );
+      return { csv, rows: rowIdx.length };
+    };
 
   const gridColumns = useMemo(
     () => columns.map((c, i) => ({ title: c.name, id: `${i}`, width: widths[i] ?? 180 })),

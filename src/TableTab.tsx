@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Item } from "@glideapps/glide-data-grid";
 import { api, Column, ColumnInfo, ConnConfig, Row } from "./api";
 import { EnvTag } from "./env";
-import { Grid } from "./Grid";
+import { CopyCsvButton, Grid, useCsvRef } from "./Grid";
 import { Modal } from "./Modal";
 
 const LIMIT = 200;
@@ -44,6 +44,7 @@ export function TableTab({ conn, schema, table }: { conn: ConnConfig; schema: st
   }, [conn.id, schema, table, load]);
 
   const { offset, columns, rows } = page;
+  const csvRef = useCsvRef();
   const pk = info.filter((c) => c.primary_key).map((c) => c.name);
   const pkIdx = pk.map((k) => columns.findIndex((c) => c.name === k));
   const hasKey = pk.length > 0 && pkIdx.every((i) => i >= 0);
@@ -100,13 +101,14 @@ export function TableTab({ conn, schema, table }: { conn: ConnConfig; schema: st
             Set NULL
           </button>
         )}
+        <CopyCsvButton csvRef={csvRef} />
         <button onClick={() => load(offset)} disabled={loading}>
           {loading ? "Loading…" : "Refresh"}
         </button>
       </div>
       {error && <pre className="error">{error}</pre>}
       <div className="grid">
-        <Grid columns={columns} rows={rows} canEdit={hasKey ? canEdit : undefined} onEdit={(r, c, v) => propose(r, c, v)} onSelectCell={setCell} />
+        <Grid columns={columns} rows={rows} canEdit={hasKey ? canEdit : undefined} onEdit={(r, c, v) => propose(r, c, v)} onSelectCell={setCell} csvRef={csvRef} />
       </div>
       {pending && (
         <Modal
