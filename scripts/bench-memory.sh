@@ -3,7 +3,7 @@
 # WebKit/helper processes that appeared with it. Usage: scripts/bench-memory.sh path/to/App.app [seconds]
 # shortcut: any WebKit process another app starts during the wait is counted too; run on an idle desktop.
 set -eu
-app="$1"; wait="${2:-8}"
+app="$(cd "$1" && pwd)"; wait="${2:-8}"
 exe="$app/Contents/MacOS/$(defaults read "$app/Contents/Info" CFBundleExecutable)"
 
 before=$(mktemp)
@@ -16,7 +16,7 @@ new=$(ps -axo pid= | sort -n | comm -13 "$before" -)
 # The app plus new WebKit / networking helpers (XPC services are not children of the app).
 pids=$(for p in $new; do
   cmd=$(ps -o comm= -p "$p" 2>/dev/null || true)
-  case "$cmd" in "$exe"|*WebKit*|*WebContent*|*Networking*|*GPU*) echo "$p";; esac
+  case "$cmd" in ("$exe"|*WebKit*|*WebContent*|*Networking*|*GPU*) echo "$p";; esac
 done)
 ps -o pid=,rss=,comm= -p "$(echo $pids | tr ' ' ',')" | awk '{ printf "%8.1f MB  %s\n", $2/1024, $3; t += $2 } END { printf "%8.1f MB  total\n", t/1024 }'
 echo "measured ${wait}s after launch"

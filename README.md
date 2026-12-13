@@ -37,6 +37,12 @@ cd .. && pnpm test                                      # statement splitter (no
   the edit confirmation names it.
 - Results keep at most 100,000 rows in memory unless you choose to keep more.
 
+## Footprint
+
+`cargo tauri build --bundles app` gives a 6.7 MB `db-craft.app`. Idle memory 8 s after launch,
+measured with `scripts/bench-memory.sh` (app plus its WebKit helpers, RSS, Apple silicon,
+macOS 27): about 162 MB in total, 89 MB of it in the app process.
+
 ## Layout
 
 - `src-tauri/src/driver/`: the `Driver` / `Cursor` / `Cancel` traits plus the native sqlx
