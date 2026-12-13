@@ -10,6 +10,7 @@ before=$(mktemp)
 ps -axo pid= | sort -n > "$before"
 "$exe" > /dev/null 2>&1 &
 pid=$!
+trap 'kill "$pid" 2>/dev/null; rm -f "$before"' EXIT
 sleep "$wait"
 
 new=$(ps -axo pid= | sort -n | comm -13 "$before" -)
@@ -20,5 +21,3 @@ pids=$(for p in $new; do
 done)
 ps -o pid=,rss=,comm= -p "$(echo $pids | tr ' ' ',')" | awk '{ printf "%8.1f MB  %s\n", $2/1024, $3; t += $2 } END { printf "%8.1f MB  total\n", t/1024 }'
 echo "measured ${wait}s after launch"
-kill "$pid"
-rm -f "$before"
