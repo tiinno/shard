@@ -82,11 +82,7 @@ impl Store {
 
     pub fn add(&self, name: String, env: Option<String>, target: Target, password: Option<String>) -> Result<ConnConfig> {
         let (target, password) = split_password(target, password)?;
-        // Never derive the name from user input that may still hold a password (e.g. a pasted URL).
-        let name = match name.trim() {
-            "" => default_name(&target),
-            n => n.to_owned(),
-        };
+        let name = name_or_default(&name, &target);
         let id = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
         if let Some(pw) = &password {
             keychain(&id)?.set_password(pw).map_err(|e| e.to_string())?;
@@ -94,6 +90,20 @@ impl Store {
         let conn = ConnConfig { id, name, env: env.filter(|e| !e.is_empty()), target };
         let mut all = self.list()?;
         all.push(conn.clone());
+        self.write(&all)?;
+        Ok(conn)
+    }
+
+    /// Same id, so history and the Keychain entry stay attached. No password keeps the stored one.
+    pub fn update(&self, id: &str, name: String, env: Option<String>, target: Target, password: Option<String>) -> Result<ConnConfig> {
+        let (target, password) = split_password(target, password)?;
+        let mut all = self.list()?;
+        let conn = all.iter_mut().find(|c| c.id == id).ok_or_else(|| format!("unknown connection {id}"))?;
+        if let Some(pw) = &password {
+            keychain(id)?.set_password(pw).map_err(|e| e.to_string())?;
+        }
+        *conn = ConnConfig { id: id.to_owned(), name: name_or_default(&name, &target), env: env.filter(|e| !e.is_empty()), target };
+        let conn = conn.clone();
         self.write(&all)?;
         Ok(conn)
     }
@@ -114,6 +124,14 @@ impl Store {
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
+    }
+}
+
+// Never derive the name from user input that may still hold a password (e.g. a pasted URL).
+fn name_or_default(name: &str, target: &Target) -> String {
+    match name.trim() {
+        "" => default_name(target),
+        n => n.to_owned(),
     }
 }
 
@@ -207,6 +225,22 @@ mod tests {
         // URLs without a password are left exactly as they were.
         let (t, _) = split_password(Target::Postgres { url: "postgres://bob@db/app?sslmode=disable".into() }, None).unwrap();
         assert!(matches!(t, Target::Postgres { ref url } if url == "postgres://bob@db/app?sslmode=disable"));
+    }
+
+    #[test]
+    fn update_keeps_the_id_and_sanitizes() {
+        let dir = std::env::temp_dir().join(format!("dbcraft-store-{}", std::process::id()));
+        let store = Store::new(&dir);
+        let c = ConnConfig { id: "abc".into(), name: "old".into(), env: None, target: Target::Sqlite { path: "/tmp/a.db".into() } };
+        store.write(&[c]).unwrap();
+
+        let u = store.update("abc", " ".into(), Some("prod".into()), Target::Postgres { url: "postgres://bob@db/app?sslmode=require".into() }, None).unwrap();
+        assert_eq!((u.id.as_str(), u.name.as_str(), u.env.as_deref()), ("abc", "bob@db/app", Some("prod")));
+        let saved = store.list().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(matches!(saved[0].target, Target::Postgres { ref url } if url == "postgres://bob@db/app?sslmode=require"));
+        assert!(store.update("nope", "x".into(), None, Target::Sqlite { path: "/x".into() }, None).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -16,6 +16,7 @@ export default function App() {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState("");
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<ConnConfig>();
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
   const [treeKey, setTreeKey] = useState(0);
@@ -116,7 +117,7 @@ export default function App() {
             No connections yet. <button onClick={() => setAdding(true)}>Add connection</button>
           </div>
         )}
-        <ConnectionTree key={treeKey} conns={conns} filter={filter} open={open} onDelete={remove} onDisconnect={disconnect} />
+        <ConnectionTree key={treeKey} conns={conns} filter={filter} open={open} onDelete={remove} onEdit={setEditing} onDisconnect={disconnect} />
       </nav>
       <main>
         <div className="tabs" role="tablist">
@@ -159,6 +160,20 @@ export default function App() {
           onSaved={(c) => {
             setConns([...conns, c]);
             setAdding(false);
+          }}
+        />
+      )}
+      {editing && (
+        <ConnectionDialog
+          conn={editing}
+          onClose={() => setEditing(undefined)}
+          onSaved={(c, reconnect) => {
+            setConns(conns.map((x) => (x.id === c.id ? c : x)));
+            setEditing(undefined);
+            if (reconnect) {
+              disconnect(c);
+              setTreeKey((k) => k + 1);
+            }
           }}
         />
       )}

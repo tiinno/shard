@@ -74,6 +74,18 @@ fn save_connection(
 }
 
 #[tauri::command]
+fn update_connection(
+    app: State<'_, App>,
+    id: String,
+    name: String,
+    env: Option<String>,
+    target: Target,
+    password: Option<String>,
+) -> Result<ConnConfig> {
+    app.store.update(&id, name, env, target, password)
+}
+
+#[tauri::command]
 async fn delete_connection(app: State<'_, App>, id: String) -> Result<()> {
     app.disconnect(&id).await;
     app.store.delete(&id)
@@ -86,8 +98,13 @@ async fn disconnect(app: State<'_, App>, id: String) -> Result<()> {
 }
 
 #[tauri::command]
-async fn test_connection(target: Target, password: Option<String>) -> Result<String> {
+async fn test_connection(app: State<'_, App>, target: Target, password: Option<String>, id: Option<String>) -> Result<String> {
     let (target, password) = store::split_password(target, password)?;
+    // Editing a saved connection: an empty password field means "use the stored one".
+    let password = match (password, id) {
+        (None, Some(id)) => app.store.password(&id)?,
+        (p, _) => p,
+    };
     let d = store::open(&target, password).await?;
     let schemas = d.schemas().await;
     d.close().await;
@@ -199,6 +216,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_connections,
             save_connection,
+            update_connection,
             delete_connection,
             disconnect,
             test_connection,

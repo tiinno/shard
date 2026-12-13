@@ -12,9 +12,11 @@ export const api = {
   listConnections: () => invoke<ConnConfig[]>("list_connections"),
   saveConnection: (name: string, env: Env | undefined, target: Target, password?: string) =>
     invoke<ConnConfig>("save_connection", { name, env, target, password }),
+  updateConnection: (id: string, name: string, env: Env | undefined, target: Target, password?: string) =>
+    invoke<ConnConfig>("update_connection", { id, name, env, target, password }),
   deleteConnection: (id: string) => invoke<void>("delete_connection", { id }),
   disconnect: (id: string) => invoke<void>("disconnect", { id }),
-  testConnection: (target: Target, password?: string) => invoke<string>("test_connection", { target, password }),
+  testConnection: (target: Target, password?: string, id?: string) => invoke<string>("test_connection", { target, password, id }),
   schemas: (id: string) => invoke<string[]>("schemas", { id }),
   tables: (id: string, schema: string) => invoke<string[]>("tables", { id, schema }),
   columns: (id: string, schema: string, table: string) => invoke<ColumnInfo[]>("columns", { id, schema, table }),

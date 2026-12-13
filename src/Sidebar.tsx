@@ -68,7 +68,7 @@ function TableNode(props: Parameters<typeof Node>[0] & { name: string }) {
   return <Node {...props} />;
 }
 
-export function ConnectionTree(props: { conns: ConnConfig[]; filter: string; open: Open; onDelete: (c: ConnConfig) => void; onDisconnect: (c: ConnConfig) => void }) {
+export function ConnectionTree(props: { conns: ConnConfig[]; filter: string; open: Open; onDelete: (c: ConnConfig) => void; onEdit: (c: ConnConfig) => void; onDisconnect: (c: ConnConfig) => void }) {
   const { open } = props;
   return (
     <Filter.Provider value={props.filter}>
@@ -90,6 +90,9 @@ export function ConnectionTree(props: { conns: ConnConfig[]; filter: string; ope
               </button>
               <button className="icon" title="Disconnect" aria-label={`Disconnect ${c.name}`} onClick={() => props.onDisconnect(c)}>
                 ⏏
+              </button>
+              <button className="icon" title="Edit connection" aria-label={`Edit ${c.name}`} onClick={() => props.onEdit(c)}>
+                ✎
               </button>
               <button className="icon" title="Delete connection" aria-label={`Delete ${c.name}`} onClick={() => props.onDelete(c)}>
                 ✕
@@ -138,12 +141,13 @@ export function ConnectionTree(props: { conns: ConnConfig[]; filter: string; ope
 
 const ENVS: { value?: Env; label: string }[] = [{ label: "None" }, { value: "dev", label: "Dev" }, { value: "staging", label: "Staging" }, { value: "prod", label: "Prod" }];
 
-export function ConnectionDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (c: ConnConfig) => void }) {
-  const [kind, setKind] = useState<Target["kind"]>("postgres");
-  const [name, setName] = useState("");
-  const [location, setLocation] = useState("");
+/** With `conn`, edits that connection in place; `reconnect` says its live connection is now stale. */
+export function ConnectionDialog({ conn, onClose, onSaved }: { conn?: ConnConfig; onClose: () => void; onSaved: (c: ConnConfig, reconnect: boolean) => void }) {
+  const [kind, setKind] = useState<Target["kind"]>(conn?.kind ?? "postgres");
+  const [name, setName] = useState(conn?.name ?? "");
+  const [location, setLocation] = useState(conn ? (conn.kind === "postgres" ? conn.url : conn.path) : "");
   const [password, setPassword] = useState("");
-  const [env, setEnv] = useState<Env | undefined>();
+  const [env, setEnv] = useState<Env | undefined>(conn?.env);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -162,14 +166,22 @@ export function ConnectionDialog({ onClose, onSaved }: { onClose: () => void; on
     }
   };
 
+  const save = async () => {
+    if (!conn) return onSaved(await api.saveConnection(name, env, target(), password), false);
+    const saved = await api.updateConnection(conn.id, name, env, target(), password);
+    const where = (c: ConnConfig) => (c.kind === "postgres" ? c.url : c.path);
+    onSaved(saved, !!password || where(saved) !== where(conn));
+  };
+
   return (
-    <Modal title="New connection" onClose={onClose}>
+    <Modal title={conn ? `Edit ${conn.name}` : "New connection"} onClose={onClose}>
       <div className="seg" role="radiogroup" aria-label="Database type">
         {(["postgres", "sqlite"] as const).map((k) => (
           <button
             key={k}
             role="radio"
             aria-checked={kind === k}
+            disabled={!!conn && conn.kind !== k}
             onClick={() => {
               setKind(k);
               setLocation("");
@@ -200,7 +212,7 @@ export function ConnectionDialog({ onClose, onSaved }: { onClose: () => void; on
         {kind === "postgres" && (
           <label>
             Password <span className="muted">· saved to Keychain</span>
-            <input type="password" value={password} onChange={(e) => edit(setPassword)(e.target.value)} />
+            <input type="password" value={password} onChange={(e) => edit(setPassword)(e.target.value)} placeholder={conn ? "unchanged" : undefined} />
           </label>
         )}
       </div>
@@ -218,10 +230,10 @@ export function ConnectionDialog({ onClose, onSaved }: { onClose: () => void; on
       {message && <pre className={message.startsWith("✗") ? "error" : "ok"}>{message}</pre>}
       <div className="actions">
         <button onClick={onClose}>Cancel</button>
-        <button disabled={busy || !location} onClick={() => act(async () => setMessage(`✓ ${await api.testConnection(target(), password)}`))}>
+        <button disabled={busy || !location} onClick={() => act(async () => setMessage(`✓ ${await api.testConnection(target(), password, conn?.id)}`))}>
           {busy ? "Testing…" : "Test"}
         </button>
-        <button className="primary" disabled={busy || !location} onClick={() => act(async () => onSaved(await api.saveConnection(name, env, target(), password)))}>
+        <button className="primary" disabled={busy || !location} onClick={() => act(save)}>
           Save
         </button>
       </div>
