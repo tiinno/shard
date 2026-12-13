@@ -1,0 +1,176 @@
+//! Cursor shared by the native sqlx drivers: one tokio task owns a pooled connection
+//! and the row stream, and hands rows over a bounded channel. The channel bound is the
+//! backpressure: the task stops reading from the socket until the UI asks for more rows.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use futures_util::StreamExt;
+use sqlx::pool::PoolConnection;
+use sqlx::{Column as _, ColumnIndex, Database, Decode, Either, Executor, Row as _, TypeInfo};
+use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
+
+use super::{Cancel, Column, Cursor, Page, Result, Row};
+
+enum Msg {
+    Columns(Vec<Column>),
+    Row(Row),
+    Done(u64),
+    Err(String),
+}
+
+/// How to stop a statement that is executing on the server.
+pub enum ServerCancel {
+    /// Postgres: `pg_cancel_backend(pid)` from another pooled connection.
+    Postgres(sqlx::PgPool, i32),
+    /// shortcut: SQLite has no out-of-band cancel through sqlx, so we only abort the task;
+    /// that stops between rows but not inside one long step. Upgrade via sqlite3_interrupt.
+    None,
+}
+
+pub struct NativeCursor {
+    rx: mpsc::Receiver<Msg>,
+    columns: Vec<Column>,
+    done: bool,
+    rows_affected: u64,
+    cancel: Arc<NativeCancel>,
+}
+
+struct NativeCancel {
+    task: AbortHandle,
+    server: ServerCancel,
+}
+
+fn to_columns<C: sqlx::Column>(cols: &[C]) -> Vec<Column> {
+    cols.iter()
+        .map(|c| Column { name: c.name().to_owned(), type_name: c.type_info().name().to_owned() })
+        .collect()
+}
+
+/// Every value is read as text. This relies on the drivers running un-parameterized SQL:
+/// Postgres then uses the simple-query protocol, which returns all values in text format,
+/// and SQLite converts any non-blob value to text itself. Undecodable values show their type.
+fn decode_row<R: sqlx::Row>(row: &R) -> Row
+where
+    for<'r> &'r str: Decode<'r, R::Database>,
+    usize: ColumnIndex<R>,
+{
+    (0..row.len())
+        .map(|i| match row.try_get_unchecked::<Option<&str>, _>(i) {
+            Ok(v) => v.map(str::to_owned),
+            Err(_) => Some(format!("<{}>", row.column(i).type_info().name())),
+        })
+        .collect()
+}
+
+#[allow(deprecated)] // fetch_many is the only API that interleaves rows with per-statement results
+pub fn spawn<DB>(
+    mut conn: PoolConnection<DB>,
+    sql: String,
+    rows_affected: fn(&DB::QueryResult) -> u64,
+    server: ServerCancel,
+) -> NativeCursor
+where
+    DB: Database,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    for<'r> &'r str: Decode<'r, DB>,
+    usize: ColumnIndex<DB::Row>,
+{
+    let (tx, rx) = mpsc::channel(512);
+    let task = tokio::spawn(async move {
+        let mut affected = 0;
+        let mut sent_columns = false;
+        let mut first_set_done = false;
+        {
+            let mut stream = conn.fetch_many(sql.as_str());
+            while let Some(item) = stream.next().await {
+                match item {
+                    Err(e) => {
+                        let _ = tx.send(Msg::Err(e.to_string())).await;
+                        return;
+                    }
+                    Ok(Either::Left(result)) => {
+                        affected += rows_affected(&result);
+                        first_set_done |= sent_columns;
+                    }
+                    // shortcut: a multi-statement script shows only its first result set.
+                    Ok(Either::Right(_)) if first_set_done => {}
+                    Ok(Either::Right(row)) => {
+                        if !sent_columns {
+                            sent_columns = true;
+                            if tx.send(Msg::Columns(to_columns(row.columns()))).await.is_err() {
+                                return;
+                            }
+                        }
+                        if tx.send(Msg::Row(decode_row(&row))).await.is_err() {
+                            return; // cursor dropped
+                        }
+                    }
+                }
+            }
+        }
+        if !sent_columns {
+            // An empty SELECT still has a header; describe fails harmlessly for scripts/DML.
+            if let Ok(d) = conn.describe(sql.as_str()).await {
+                let _ = tx.send(Msg::Columns(to_columns(d.columns()))).await;
+            }
+        }
+        let _ = tx.send(Msg::Done(affected)).await;
+    });
+    NativeCursor {
+        rx,
+        columns: Vec::new(),
+        done: false,
+        rows_affected: 0,
+        cancel: Arc::new(NativeCancel { task: task.abort_handle(), server }),
+    }
+}
+
+#[async_trait]
+impl Cursor for NativeCursor {
+    async fn fetch(&mut self, max: usize) -> Result<Page> {
+        let mut rows = Vec::new();
+        while rows.len() < max && !self.done {
+            match self.rx.recv().await {
+                Some(Msg::Columns(c)) => self.columns = c,
+                Some(Msg::Row(r)) => rows.push(r),
+                Some(Msg::Done(n)) => {
+                    self.done = true;
+                    self.rows_affected = n;
+                }
+                Some(Msg::Err(e)) => {
+                    self.done = true;
+                    return Err(e);
+                }
+                None => {
+                    self.done = true;
+                    return Err("query cancelled".into());
+                }
+            }
+        }
+        Ok(Page { columns: self.columns.clone(), rows, done: self.done, rows_affected: self.rows_affected })
+    }
+
+    fn canceller(&self) -> Arc<dyn Cancel> {
+        self.cancel.clone()
+    }
+}
+
+#[async_trait]
+impl Cancel for NativeCancel {
+    async fn cancel(&self) {
+        // Once the task has finished, the connection (and its pid) may serve someone else.
+        if self.task.is_finished() {
+            return;
+        }
+        match &self.server {
+            // The statement then fails with "canceling statement due to user request" and the
+            // task ends cleanly, leaving the connection in a usable state.
+            ServerCancel::Postgres(pool, pid) => {
+                let _ = sqlx::query("SELECT pg_cancel_backend($1)").bind(pid).execute(pool).await;
+            }
+            ServerCancel::None => self.task.abort(),
+        }
+    }
+}

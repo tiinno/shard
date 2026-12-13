@@ -1,0 +1,162 @@
+use std::str::FromStr;
+use std::time::Duration;
+
+use sqlx::sqlite::SqliteConnectOptions;
+
+use super::sqlite::Sqlite;
+use super::*;
+
+async fn memory_db() -> Sqlite {
+    let opts = SqliteConnectOptions::from_str("sqlite::memory:").unwrap();
+    let db = Sqlite::connect(opts, 1).await.unwrap();
+    run_all(
+        &db,
+        "CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL, photo BLOB);
+         INSERT INTO person VALUES (1, 'Ann', 1.5, NULL), (2, 'O''Brien', NULL, x'00ff');
+         CREATE TABLE log (msg TEXT);",
+    )
+    .await
+    .unwrap();
+    db
+}
+
+#[tokio::test]
+async fn browses_schema() {
+    let db = memory_db().await;
+    assert_eq!(db.schemas().await.unwrap(), vec!["main"]);
+    assert_eq!(db.tables("main").await.unwrap(), vec!["log", "person"]);
+    let cols = db.columns("main", "person").await.unwrap();
+    let summary: Vec<_> = cols.iter().map(|c| (c.name.as_str(), c.primary_key, c.nullable)).collect();
+    assert_eq!(summary, [("id", true, true), ("name", false, false), ("score", false, true), ("photo", false, true)]);
+    assert!(db.columns("main", "log").await.unwrap().iter().all(|c| !c.primary_key));
+}
+
+#[tokio::test]
+async fn renders_values_as_text() {
+    let db = memory_db().await;
+    let page = run_all(&db, "SELECT id, name, score, photo FROM person ORDER BY id").await.unwrap();
+    let names: Vec<_> = page.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "name", "score", "photo"]);
+    assert_eq!(page.rows[0], vec![Some("1".into()), Some("Ann".into()), Some("1.5".into()), None]);
+    assert_eq!(page.rows[1][1].as_deref(), Some("O'Brien"));
+    assert_eq!(page.rows[1][2], None);
+    assert!(page.rows[1][3].as_deref().unwrap().starts_with('<'), "non-UTF-8 blob shown as a type marker");
+}
+
+#[tokio::test]
+async fn pages_large_results_lazily() {
+    let db = memory_db().await;
+    let mut cur = db
+        .query("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2500) SELECT x FROM n")
+        .await
+        .unwrap();
+    let first = cur.fetch(1000).await.unwrap();
+    assert_eq!((first.rows.len(), first.done), (1000, false));
+    assert_eq!(first.rows[999][0].as_deref(), Some("1000"));
+    let second = cur.fetch(1000).await.unwrap();
+    assert_eq!(second.rows[0][0].as_deref(), Some("1001"));
+    let last = cur.fetch(1000).await.unwrap();
+    assert_eq!((last.rows.len(), last.done), (500, true));
+}
+
+#[tokio::test]
+async fn empty_result_keeps_header_and_dml_counts_rows() {
+    let db = memory_db().await;
+    let empty = run_all(&db, "SELECT id, name FROM person WHERE id < 0").await.unwrap();
+    assert!(empty.rows.is_empty());
+    assert_eq!(empty.columns.len(), 2);
+    let dml = run_all(&db, "UPDATE person SET score = 0").await.unwrap();
+    assert_eq!(dml.rows_affected, 2);
+}
+
+#[tokio::test]
+async fn surfaces_sql_errors() {
+    let db = memory_db().await;
+    let e = run_all(&db, "SELECT * FROM missing").await.unwrap_err();
+    assert!(e.contains("missing"), "{e}");
+    // The connection is usable afterwards.
+    assert_eq!(run_all(&db, "SELECT 1").await.unwrap().rows.len(), 1);
+}
+
+#[tokio::test]
+async fn cancel_stops_an_endless_query() {
+    let db = memory_db().await;
+    let mut cur = db
+        .query("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n")
+        .await
+        .unwrap();
+    assert_eq!(cur.fetch(10).await.unwrap().rows.len(), 10);
+    cur.canceller().cancel().await;
+    let drained = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match cur.fetch(10_000).await {
+                Ok(p) if !p.done => continue,
+                other => return other,
+            }
+        }
+    })
+    .await
+    .expect("cursor ends after cancel");
+    assert_eq!(drained.unwrap_err(), "query cancelled");
+    // The single pooled connection came back.
+    assert_eq!(run_all(&db, "SELECT 1").await.unwrap().rows.len(), 1);
+}
+
+#[tokio::test]
+async fn generated_update_round_trips() {
+    let db = memory_db().await;
+    let key = vec![("id".to_string(), Some("2".to_string()))];
+    let sql = update_sql(&db, "main", "person", "name", Some("D'Arcy \"Jr\""), &key).unwrap();
+    assert_eq!(sql, r#"UPDATE "main"."person" SET "name" = 'D''Arcy "Jr"' WHERE "id" = '2'"#);
+    assert_eq!(run_all(&db, &sql).await.unwrap().rows_affected, 1);
+    let page = run_all(&db, &db.select_page_sql("main", "person", 1, 1)).await.unwrap();
+    assert_eq!(page.rows[0][1].as_deref(), Some("D'Arcy \"Jr\""));
+
+    let null_sql = update_sql(&db, "main", "person", "score", None, &key).unwrap();
+    assert!(null_sql.contains("\"score\" = NULL"));
+    assert!(update_sql(&db, "main", "log", "msg", Some("x"), &[]).is_err());
+}
+
+/// Runs only with DBCRAFT_PG_URL set, e.g. postgres://postgres:pw@localhost:54329/postgres
+#[tokio::test]
+async fn postgres_smoke() {
+    let Ok(url) = std::env::var("DBCRAFT_PG_URL") else { return };
+    let db = postgres::Postgres::connect(url.parse().unwrap()).await.unwrap();
+    run_all(
+        &db,
+        "DROP TABLE IF EXISTS dbcraft_t;
+         CREATE TABLE dbcraft_t (id int PRIMARY KEY, amount numeric(10,2), at timestamptz, u uuid, j jsonb, b bytea);
+         INSERT INTO dbcraft_t VALUES (1, 12.50, '2026-01-02 03:04:05+00', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '{\"k\":1}', '\\x00ff');",
+    )
+    .await
+    .unwrap();
+    assert!(db.schemas().await.unwrap().contains(&"public".to_string()));
+    assert!(db.tables("public").await.unwrap().contains(&"dbcraft_t".to_string()));
+    let cols = db.columns("public", "dbcraft_t").await.unwrap();
+    assert!(cols[0].primary_key && !cols[1].primary_key);
+    assert_eq!(cols[1].data_type, "numeric(10,2)");
+
+    let page = run_all(&db, "SELECT * FROM dbcraft_t").await.unwrap();
+    let row: Vec<_> = page.rows[0].iter().map(|v| v.as_deref().unwrap()).collect();
+    assert_eq!(row[..2], ["1", "12.50"]);
+    assert!(row[2].starts_with("2026-01-02"));
+    assert_eq!(row[3], "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11");
+    assert_eq!(row[4], "{\"k\": 1}");
+    assert_eq!(row[5], "\\x00ff");
+
+    let key = vec![("id".to_string(), Some("1".to_string()))];
+    let sql = update_sql(&db, "public", "dbcraft_t", "amount", Some("7.25"), &key).unwrap();
+    assert_eq!(run_all(&db, &sql).await.unwrap().rows_affected, 1);
+
+    let mut cur = db.query("SELECT pg_sleep(30)").await.unwrap();
+    let cancel = cur.canceller();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        cancel.cancel().await;
+    });
+    let started = std::time::Instant::now();
+    let e = cur.fetch(10).await.unwrap_err();
+    assert!(e.contains("cancel"), "{e}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    run_all(&db, "DROP TABLE dbcraft_t").await.unwrap();
+}
