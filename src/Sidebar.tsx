@@ -1,60 +1,87 @@
 import { ReactNode, useState } from "react";
-import { api, ConnConfig, Target } from "./api";
+import { api, ConnConfig, Env, Target } from "./api";
+import { EnvTag } from "./env";
+import { Modal } from "./Modal";
 
-type Open = { sql: (connId: string) => void; table: (connId: string, schema: string, table: string) => void };
+type Open = { sql: (c: ConnConfig) => void; table: (c: ConnConfig, schema: string, table: string) => void };
 
-/** A tree node whose children are loaded on first expand. */
-function Node(props: { label: ReactNode; load?: () => Promise<ReactNode[]>; onOpen?: () => void; actions?: ReactNode }) {
+/** A tree item whose children load on first expand; `refresh` reloads them. */
+function Node(props: { label: ReactNode; title?: string; load?: () => Promise<ReactNode[]>; onOpen?: () => void; actions?: ReactNode; refreshable?: boolean }) {
   const [open, setOpen] = useState(false);
   const [kids, setKids] = useState<ReactNode[] | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  const fetch = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      setKids(await props.load!());
+      return true;
+    } catch (e) {
+      setError(String(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
   const toggle = async () => {
     if (!props.load) return;
-    if (!open && kids === null) {
-      try {
-        setError("");
-        setKids(await props.load());
-      } catch (e) {
-        setError(String(e));
-        return;
-      }
-    }
+    if (!open && kids === null && !(await fetch())) return;
     setOpen(!open);
   };
+
   return (
-    <li>
+    <li role="treeitem" aria-expanded={props.load ? open : undefined}>
       <div className="node">
-        <span className="caret" onClick={toggle}>
-          {props.load ? (open ? "▾" : "▸") : " "}
-        </span>
-        <span className="label" onClick={props.onOpen ?? toggle} onDoubleClick={toggle}>
+        {props.load ? (
+          <button className="caret" aria-label={open ? "Collapse" : "Expand"} onClick={toggle}>
+            {busy ? "…" : open ? "▾" : "▸"}
+          </button>
+        ) : (
+          <span className="caret" />
+        )}
+        <button className="label" title={props.title} onClick={props.onOpen ?? toggle} onDoubleClick={props.onOpen ? toggle : undefined}>
           {props.label}
+        </button>
+        <span className="node-actions">
+          {props.refreshable && open && (
+            <button className="icon" aria-label="Refresh" title="Refresh" onClick={fetch}>
+              ⟳
+            </button>
+          )}
+          {props.actions}
         </span>
-        {props.actions}
       </div>
       {error && <div className="error small">{error}</div>}
-      {open && kids && <ul>{kids}</ul>}
+      {open && kids && <ul role="group">{kids}</ul>}
     </li>
   );
 }
 
-export function ConnectionTree({ conns, open, onDelete }: { conns: ConnConfig[]; open: Open; onDelete: (c: ConnConfig) => void }) {
+export function ConnectionTree(props: { conns: ConnConfig[]; open: Open; onDelete: (c: ConnConfig) => void; onDisconnect: (c: ConnConfig) => void }) {
+  const { open } = props;
   return (
-    <ul className="tree">
-      {conns.map((c) => (
+    <ul className="tree" role="tree" aria-label="Connections">
+      {props.conns.map((c) => (
         <Node
           key={c.id}
+          refreshable
           label={
             <>
+              <EnvTag env={c.env} badge={false} />
               <b>{c.name}</b> <span className="muted">{c.kind}</span>
             </>
           }
           actions={
             <>
-              <button className="icon" title="New SQL editor" onClick={() => open.sql(c.id)}>
+              <button className="icon" title="New SQL editor (⌘T)" aria-label={`New SQL editor for ${c.name}`} onClick={() => open.sql(c)}>
                 SQL
               </button>
-              <button className="icon" title="Delete connection" onClick={() => onDelete(c)}>
+              <button className="icon" title="Disconnect" aria-label={`Disconnect ${c.name}`} onClick={() => props.onDisconnect(c)}>
+                ⏏
+              </button>
+              <button className="icon" title="Delete connection" aria-label={`Delete ${c.name}`} onClick={() => props.onDelete(c)}>
                 ✕
               </button>
             </>
@@ -63,21 +90,23 @@ export function ConnectionTree({ conns, open, onDelete }: { conns: ConnConfig[];
             (await api.schemas(c.id)).map((s) => (
               <Node
                 key={s}
+                refreshable
                 label={s}
                 load={async () =>
                   (await api.tables(c.id, s)).map((t) => (
                     <Node
                       key={t}
-                      label={<span title="Click to open data">▦ {t}</span>}
-                      onOpen={() => open.table(c.id, s, t)}
+                      label={<>▦ {t}</>}
+                      title="Open data (double-click for columns)"
+                      onOpen={() => open.table(c, s, t)}
                       load={async () =>
                         (await api.columns(c.id, s, t)).map((col) => (
                           <Node
                             key={col.name}
                             label={
                               <>
-                                {col.primary_key ? "🔑 " : ""}
-                                {col.name} <span className="muted">{col.data_type}{col.nullable ? "" : " not null"}</span>
+                                {col.primary_key && <span className="pk">key </span>}
+                                {col.name} <span className="muted">{col.data_type || "any"}{col.nullable ? "" : " not null"}</span>
                               </>
                             }
                           />
@@ -95,14 +124,19 @@ export function ConnectionTree({ conns, open, onDelete }: { conns: ConnConfig[];
   );
 }
 
+const ENVS: { value?: Env; label: string }[] = [{ label: "None" }, { value: "dev", label: "Dev" }, { value: "staging", label: "Staging" }, { value: "prod", label: "Prod" }];
+
 export function ConnectionDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (c: ConnConfig) => void }) {
   const [kind, setKind] = useState<Target["kind"]>("postgres");
   const [name, setName] = useState("");
   const [location, setLocation] = useState("");
   const [password, setPassword] = useState("");
+  const [env, setEnv] = useState<Env | undefined>();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // Any edit invalidates an earlier test result.
+  const edit = <T,>(set: (v: T) => void) => (v: T) => (set(v), setMessage(""));
   const target = (): Target => (kind === "postgres" ? { kind, url: location } : { kind, path: location });
   const act = async (f: () => Promise<void>) => {
     setBusy(true);
@@ -117,49 +151,68 @@ export function ConnectionDialog({ onClose, onSaved }: { onClose: () => void; on
   };
 
   return (
-    <div className="modal-backdrop">
-      <div className="modal">
-        <h3>New connection</h3>
-        <label>
-          Type
-          <select value={kind} onChange={(e) => setKind(e.target.value as Target["kind"])}>
-            <option value="postgres">PostgreSQL</option>
-            <option value="sqlite">SQLite</option>
-          </select>
-        </label>
+    <Modal title="New connection" onClose={onClose}>
+      <div className="seg" role="radiogroup" aria-label="Database type">
+        {(["postgres", "sqlite"] as const).map((k) => (
+          <button
+            key={k}
+            role="radio"
+            aria-checked={kind === k}
+            onClick={() => {
+              setKind(k);
+              setLocation("");
+              setPassword("");
+              setMessage("");
+            }}
+          >
+            <b>{k === "postgres" ? "PostgreSQL" : "SQLite"}</b> <span className="muted">{k === "postgres" ? "URL" : "local file"}</span>
+          </button>
+        ))}
+      </div>
+      <label>
+        {kind === "postgres" ? "URL" : "File path"}
+        <input
+          autoFocus
+          className="mono"
+          value={location}
+          onChange={(e) => edit(setLocation)(e.target.value)}
+          placeholder={kind === "postgres" ? "postgres://user@localhost:5432/dbname" : "/path/to/database.db"}
+        />
+        {kind === "postgres" && <span className="muted small">A password inside the URL is moved to the Keychain and removed from the URL.</span>}
+      </label>
+      <div className="two">
         <label>
           Name
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="My database" />
-        </label>
-        <label>
-          {kind === "postgres" ? "URL" : "File path"}
-          <input
-            value={location}
-            onChange={(e) => setLocation(e.target.value)}
-            placeholder={kind === "postgres" ? "postgres://user@localhost:5432/dbname" : "/path/to/database.db"}
-          />
+          <input value={name} onChange={(e) => edit(setName)(e.target.value)} placeholder="from the URL or file name" />
         </label>
         {kind === "postgres" && (
           <label>
-            Password <span className="muted">(stored in the system keychain)</span>
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+            Password <span className="muted">· saved to Keychain</span>
+            <input type="password" value={password} onChange={(e) => edit(setPassword)(e.target.value)} />
           </label>
         )}
-        {message && <pre className={message.startsWith("✗") ? "error" : "ok"}>{message}</pre>}
-        <div className="actions">
-          <button onClick={onClose}>Cancel</button>
-          <button disabled={busy || !location} onClick={() => act(async () => setMessage(`✓ ${await api.testConnection(target(), password)}`))}>
-            Test
-          </button>
-          <button
-            className="primary"
-            disabled={busy || !location}
-            onClick={() => act(async () => onSaved(await api.saveConnection(name || location, target(), password)))}
-          >
-            Save
-          </button>
-        </div>
       </div>
-    </div>
+      <fieldset className="envs">
+        <legend>Environment</legend>
+        <div className="seg four">
+          {ENVS.map((e) => (
+            <button key={e.label} aria-pressed={env === e.value} className={e.value ? `env-btn env-${e.value}` : "env-btn"} onClick={() => setEnv(e.value)}>
+              {e.label}
+            </button>
+          ))}
+        </div>
+        <span className="muted small">Prod tabs get a red marker and the edit confirmation says PROD.</span>
+      </fieldset>
+      {message && <pre className={message.startsWith("✗") ? "error" : "ok"}>{message}</pre>}
+      <div className="actions">
+        <button onClick={onClose}>Cancel</button>
+        <button disabled={busy || !location} onClick={() => act(async () => setMessage(`✓ ${await api.testConnection(target(), password)}`))}>
+          {busy ? "Testing…" : "Test"}
+        </button>
+        <button className="primary" disabled={busy || !location} onClick={() => act(async () => onSaved(await api.saveConnection(name, env, target(), password)))}>
+          Save
+        </button>
+      </div>
+    </Modal>
   );
 }

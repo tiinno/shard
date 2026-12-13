@@ -5,12 +5,13 @@ export type ColumnInfo = { name: string; data_type: string; nullable: boolean; p
 export type Row = (string | null)[];
 export type Page = { columns: Column[]; rows: Row[]; done: boolean; rows_affected: number };
 export type Target = { kind: "postgres"; url: string } | { kind: "sqlite"; path: string };
-export type ConnConfig = { id: string; name: string } & Target;
+export type Env = "dev" | "staging" | "prod";
+export type ConnConfig = { id: string; name: string; env?: Env } & Target;
 
 export const api = {
   listConnections: () => invoke<ConnConfig[]>("list_connections"),
-  saveConnection: (name: string, target: Target, password?: string) =>
-    invoke<ConnConfig>("save_connection", { name, target, password }),
+  saveConnection: (name: string, env: Env | undefined, target: Target, password?: string) =>
+    invoke<ConnConfig>("save_connection", { name, env, target, password }),
   deleteConnection: (id: string) => invoke<void>("delete_connection", { id }),
   disconnect: (id: string) => invoke<void>("disconnect", { id }),
   testConnection: (target: Target, password?: string) => invoke<string>("test_connection", { target, password }),

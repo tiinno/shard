@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ConnConfig } from "./api";
+import { EnvTag } from "./env";
 import { ConnectionDialog, ConnectionTree } from "./Sidebar";
 import { SqlTab } from "./SqlTab";
 import { TableTab } from "./TableTab";
@@ -21,65 +22,106 @@ export default function App() {
     api.listConnections().then(setConns, (e) => setError(String(e)));
   }, []);
 
+  const connOf = (id: string) => conns.find((c) => c.id === id);
   const addTab = (tab: Tab) => {
     setTabs((t) => (t.some((x) => x.key === tab.key) ? t : [...t, tab]));
     setActive(tab.key);
   };
-  const nameOf = (id: string) => conns.find((c) => c.id === id)?.name ?? id;
-  const closeTab = (key: string) => {
-    const rest = tabs.filter((t) => t.key !== key);
+  // Keep a tab selected whenever any remain.
+  const keep = (rest: Tab[]) => {
     setTabs(rest);
-    if (active === key) setActive(rest[rest.length - 1]?.key ?? "");
+    if (!rest.some((t) => t.key === active)) setActive(rest[rest.length - 1]?.key ?? "");
   };
+  const closeTab = (key: string) => keep(tabs.filter((t) => t.key !== key));
 
   const open = {
-    sql: (connId: string) => addTab({ key: `sql-${++counter}`, title: `SQL · ${nameOf(connId)}`, kind: "sql", connId }),
-    table: (connId: string, schema: string, table: string) =>
-      addTab({ key: `t-${connId}-${schema}-${table}`, title: `${schema}.${table}`, kind: "table", connId, schema, table }),
+    sql: (c: ConnConfig) => addTab({ key: `sql-${++counter}`, title: `SQL ${counter}`, kind: "sql", connId: c.id }),
+    table: (c: ConnConfig, schema: string, table: string) =>
+      addTab({ key: `t-${c.id}-${schema}-${table}`, title: `${schema}.${table}`, kind: "table", connId: c.id, schema, table }),
   };
 
+  // ⌘T: new SQL editor on the active tab's connection (or the only one). ⌘W belongs to the native menu.
+  const shortcut = useRef<(e: KeyboardEvent) => void>();
+  shortcut.current = (e) => {
+    if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "t") return;
+    const c = connOf(tabs.find((t) => t.key === active)?.connId ?? "") ?? (conns.length === 1 ? conns[0] : undefined);
+    if (c) {
+      e.preventDefault();
+      open.sql(c);
+    }
+  };
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => shortcut.current!(e);
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, []);
+
   const remove = async (c: ConnConfig) => {
-    if (!confirm(`Delete connection "${c.name}"? Its saved password is removed from the keychain.`)) return;
+    if (!confirm(`Delete connection "${c.name}"? Its saved password is removed from the Keychain.`)) return;
     try {
       await api.deleteConnection(c.id);
       setConns(conns.filter((x) => x.id !== c.id));
-      setTabs(tabs.filter((t) => t.connId !== c.id));
+      keep(tabs.filter((t) => t.connId !== c.id));
     } catch (e) {
       setError(String(e));
     }
   };
 
+  const disconnect = (c: ConnConfig) => {
+    // Close its tabs first so their open cursors are released before the pool closes.
+    keep(tabs.filter((t) => t.connId !== c.id));
+    api.disconnect(c.id).catch((e) => setError(String(e)));
+  };
+
+  const activeConn = connOf(tabs.find((t) => t.key === active)?.connId ?? "");
+
   return (
-    <div className="app">
+    <div className={`app env-frame-${activeConn?.env ?? "none"}`}>
       <aside>
         <div className="aside-head">
           <span>Connections</span>
           <button onClick={() => setAdding(true)}>+ New</button>
         </div>
-        {error && <pre className="error small">{error}</pre>}
-        <ConnectionTree conns={conns} open={open} onDelete={remove} />
+        {error && (
+          <pre className="error small" onClick={() => setError("")} title="Click to dismiss">
+            {error}
+          </pre>
+        )}
+        <ConnectionTree conns={conns} open={open} onDelete={remove} onDisconnect={disconnect} />
       </aside>
       <main>
-        <nav className="tabs">
-          {tabs.map((t) => (
-            <span key={t.key} className={t.key === active ? "tab active" : "tab"} onClick={() => setActive(t.key)}>
-              {t.title}
-              <button className="icon" onClick={(e) => (e.stopPropagation(), closeTab(t.key))}>
-                ✕
-              </button>
-            </span>
-          ))}
-        </nav>
-        {tabs.length === 0 && <div className="empty">Add a connection, then open a table or a SQL editor.</div>}
-        {tabs.map((t) => (
-          <section key={t.key} className="tab-body" hidden={t.key !== active}>
-            {t.kind === "sql" ? (
-              <SqlTab connId={t.connId} initialSql="SELECT 1;" />
-            ) : (
-              <TableTab connId={t.connId} schema={t.schema} table={t.table} />
-            )}
-          </section>
-        ))}
+        <div className="tabs" role="tablist">
+          {tabs.map((t) => {
+            const c = connOf(t.connId);
+            return (
+              <div key={t.key} className={`tab env-${c?.env ?? "none"}${t.key === active ? " active" : ""}`}>
+                <button role="tab" aria-selected={t.key === active} className="tab-label" onClick={() => setActive(t.key)} title={`${t.title} · ${c?.name}`}>
+                  <EnvTag env={c?.env} badge={false} />
+                  {t.title} <span className="muted">· {c?.name}</span>
+                </button>
+                <button className="icon" aria-label={`Close ${t.title}`} onClick={() => closeTab(t.key)}>
+                  ✕
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        {tabs.length === 0 && (
+          <div className="empty">
+            Add a connection, then open a table or a SQL editor.
+            <br />
+            <span className="muted">⌘T new SQL editor · ⌘↵ run statement · ⇧⌘↵ run script · ⌘. stop</span>
+          </div>
+        )}
+        {tabs.map((t) => {
+          const c = connOf(t.connId);
+          if (!c) return null;
+          return (
+            <section key={t.key} className="tab-body" hidden={t.key !== active}>
+              {t.kind === "sql" ? <SqlTab conn={c} active={t.key === active} /> : <TableTab conn={c} schema={t.schema} table={t.table} />}
+            </section>
+          );
+        })}
       </main>
       {adding && (
         <ConnectionDialog

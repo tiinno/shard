@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "vite", "runtimeExecutable": "pnpm", "runtimeArgs": ["vite", "--port", "1430", "--strictPort"], "port": 1430 }
+  ]
+}

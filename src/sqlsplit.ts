@@ -1,0 +1,57 @@
+/** A statement's span in the editor text. */
+export type Span = { from: number; to: number; text: string };
+
+/**
+ * Split SQL into statements on top-level `;`, skipping semicolons inside
+ * '…' / "…" strings, -- and /* *\/ comments, and Postgres $tag$…$tag$ bodies.
+ */
+export function splitStatements(sql: string): Span[] {
+  const spans: Span[] = [];
+  let start = 0;
+  let i = 0;
+  const push = (end: number) => {
+    const raw = sql.slice(start, end);
+    const lead = raw.length - raw.trimStart().length;
+    const text = raw.trim();
+    if (text) spans.push({ from: start + lead, to: start + lead + text.length, text });
+  };
+  while (i < sql.length) {
+    const c = sql[i];
+    if (c === "'" || c === '"') {
+      i++;
+      while (i < sql.length) {
+        if (sql[i] === c && sql[i + 1] === c) i += 2; // escaped quote
+        else if (sql[i] === c) break;
+        else i++;
+      }
+      i++;
+    } else if (c === "-" && sql[i + 1] === "-") {
+      while (i < sql.length && sql[i] !== "\n") i++;
+    } else if (c === "/" && sql[i + 1] === "*") {
+      const end = sql.indexOf("*/", i + 2);
+      i = end < 0 ? sql.length : end + 2;
+    } else if (c === "$") {
+      const tag = /^\$[A-Za-z_]*\$/.exec(sql.slice(i));
+      if (tag) {
+        const end = sql.indexOf(tag[0], i + tag[0].length);
+        i = end < 0 ? sql.length : end + tag[0].length;
+      } else i++;
+    } else if (c === ";") {
+      push(i + 1);
+      start = ++i;
+    } else i++;
+  }
+  push(sql.length);
+  return spans;
+}
+
+/** The statement the cursor is in or right after (cursor in trailing blank space counts for the previous one). */
+export function statementAt(sql: string, pos: number): Span | null {
+  const spans = splitStatements(sql);
+  let best: Span | null = null;
+  for (const s of spans) {
+    if (s.from <= pos) best = s;
+    if (pos <= s.to) break;
+  }
+  return best ?? spans[0] ?? null;
+}

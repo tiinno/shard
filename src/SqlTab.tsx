@@ -1,120 +1,315 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EditorView, basicSetup } from "codemirror";
 import { keymap } from "@codemirror/view";
-import { Prec } from "@codemirror/state";
-import { sql } from "@codemirror/lang-sql";
-import { api, Column, Row } from "./api";
+import { Compartment, Prec } from "@codemirror/state";
+import { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
+import { oneDark } from "@codemirror/theme-one-dark";
+import { PostgreSQL, SQLite, SQLNamespace, sql } from "@codemirror/lang-sql";
+import { api, Column, ColumnInfo, ConnConfig, Row } from "./api";
 import { Grid } from "./Grid";
+import { addHistory, ago, HistoryEntry, loadHistory } from "./history";
+import { statementAt } from "./sqlsplit";
 
 const PAGE = 500;
+/** Rows kept in memory per result before auto-loading stops; the user can raise it. */
+const ROW_LIMIT = 100_000;
 
-export function SqlTab({ connId, initialSql }: { connId: string; initialSql?: string }) {
+type Phase = "idle" | "starting" | "open";
+
+export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) {
   const editorHost = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>();
   const rows = useRef<Row[]>([]);
+  // Every run gets a generation; late replies from an older run are dropped (and their cursors closed).
+  const gen = useRef(0);
   const queryId = useRef<number | null>(null);
-  const loading = useRef(false);
+  const fetching = useRef(false);
+  const run = useRef({ sql: "", started: 0, firstMs: 0, recorded: false });
+  const limit = useRef(ROW_LIMIT);
+
+  const [phase, setPhase] = useState<Phase>("idle");
   const [columns, setColumns] = useState<Column[]>([]);
   const [version, setVersion] = useState(0);
-  const [running, setRunning] = useState(false);
-  const [done, setDone] = useState(true);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const [capped, setCapped] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
+  const [historyFilter, setHistoryFilter] = useState("");
+
+  const record = (s: HistoryEntry["status"], detail: string) => {
+    if (run.current.recorded) return;
+    run.current.recorded = true;
+    setHistory(addHistory({ conn: conn.id, sql: run.current.sql, at: Date.now(), status: s, detail }));
+  };
+
+  const describe = (done: boolean, affected: number, hasColumns: boolean) => {
+    const n = rows.current.length.toLocaleString();
+    const total = Math.round(performance.now() - run.current.started);
+    if (!hasColumns && !n) return `${affected.toLocaleString()} row(s) affected · ${total} ms`;
+    if (!done && rows.current.length >= limit.current) return `${n} rows kept (limit) · more available`;
+    return `${n} row(s)${done ? "" : " · more available, scroll to load"} · first rows ${run.current.firstMs} ms`;
+  };
 
   const pull = useCallback(async () => {
+    const g = gen.current;
     const id = queryId.current;
-    if (id === null || loading.current) return;
-    loading.current = true;
-    const started = performance.now();
+    if (id === null || fetching.current) return;
+    if (rows.current.length >= limit.current) return setCapped(true);
+    fetching.current = true;
     try {
       const page = await api.fetchMore(id, PAGE);
-      if (queryId.current !== id) return; // superseded by a newer run
+      if (g !== gen.current) return;
+      if (!run.current.firstMs) run.current.firstMs = Math.round(performance.now() - run.current.started);
       if (page.columns.length) setColumns(page.columns);
       rows.current.push(...page.rows);
       setVersion((v) => v + 1);
-      setDone(page.done);
-      if (page.done) queryId.current = null;
-      const ms = Math.round(performance.now() - started);
-      setStatus(
-        page.columns.length || rows.current.length
-          ? `${rows.current.length} row(s)${page.done ? "" : "+ (scroll for more)"} · ${ms} ms`
-          : `${page.rows_affected} row(s) affected · ${ms} ms`,
-      );
-    } catch (e) {
-      if (queryId.current === id) {
+      if (page.done) {
         queryId.current = null;
-        setDone(true);
-        setError(String(e));
+        setPhase("idle");
       }
-    } finally {
-      // A superseded pull must not reset the state of the run that replaced it.
-      if (queryId.current === id || queryId.current === null) {
-        loading.current = false;
-        setRunning(false);
-      }
-    }
-  }, []);
-
-  const run = useCallback(async () => {
-    const v = view.current!;
-    const sel = v.state.selection.main;
-    const text = (sel.empty ? v.state.doc.toString() : v.state.sliceDoc(sel.from, sel.to)).trim();
-    if (!text) return;
-    if (queryId.current !== null) api.closeQuery(queryId.current);
-    queryId.current = null;
-    rows.current = [];
-    setColumns([]);
-    setVersion((x) => x + 1);
-    setError("");
-    setStatus("Running…");
-    setRunning(true);
-    try {
-      queryId.current = await api.runQuery(connId, text);
-      loading.current = false;
-      await pull();
+      setCapped(!page.done && rows.current.length >= limit.current);
+      setStatus(describe(page.done, page.rows_affected, page.columns.length > 0));
+      record("ok", page.columns.length ? `${rows.current.length}${page.done ? "" : "+"} rows` : `${page.rows_affected} affected`);
     } catch (e) {
+      if (g !== gen.current) return;
+      queryId.current = null;
+      setPhase("idle");
       setError(String(e));
       setStatus("");
-      setRunning(false);
+      record("error", String(e).split("\n")[0]);
+    } finally {
+      if (g === gen.current) fetching.current = false;
     }
-  }, [connId, pull]);
+  }, [conn.id]);
 
-  const runRef = useRef(run);
-  runRef.current = run;
+  const start = useCallback(
+    async (text: string) => {
+      text = text.trim();
+      if (!text) return;
+      const g = ++gen.current;
+      if (queryId.current !== null) api.closeQuery(queryId.current).catch(() => {});
+      queryId.current = null;
+      fetching.current = false;
+      limit.current = ROW_LIMIT;
+      rows.current = [];
+      run.current = { sql: text, started: performance.now(), firstMs: 0, recorded: false };
+      setColumns([]);
+      setVersion((v) => v + 1);
+      setError("");
+      setCapped(false);
+      setStatus("Running…");
+      setPhase("starting");
+      try {
+        const id = await api.runQuery(conn.id, text);
+        if (g !== gen.current) return void api.closeQuery(id).catch(() => {}); // stopped or superseded meanwhile
+        queryId.current = id;
+        setPhase("open");
+        await pull();
+      } catch (e) {
+        if (g !== gen.current) return;
+        setPhase("idle");
+        setError(String(e));
+        setStatus("");
+        record("error", String(e).split("\n")[0]);
+      }
+    },
+    [conn.id, pull],
+  );
+
+  /** Stop the statement but keep the rows already shown. */
+  const stop = useCallback(() => {
+    const id = queryId.current;
+    gen.current++;
+    queryId.current = null;
+    fetching.current = false;
+    setPhase("idle");
+    setCapped(false);
+    setStatus(`Stopped · ${rows.current.length.toLocaleString()} row(s) kept`);
+    record("stopped", `stopped after ${((performance.now() - run.current.started) / 1000).toFixed(1)} s`);
+    if (id !== null) api.closeQuery(id).catch((e) => setError(String(e)));
+  }, []);
+
+  const runStatement = () => {
+    const v = view.current!;
+    const sel = v.state.selection.main;
+    if (!sel.empty) return start(v.state.sliceDoc(sel.from, sel.to));
+    const stmt = statementAt(v.state.doc.toString(), sel.head);
+    if (stmt) {
+      v.dispatch({ selection: { anchor: stmt.from, head: stmt.to } }); // show what runs
+      start(stmt.text);
+    }
+  };
+  const runScript = () => start(view.current!.state.doc.toString());
+
+  const actions = useRef({ runStatement, runScript, stop });
+  actions.current = { runStatement, runScript, stop };
+
+  // Schema-aware completion: tables up front (cheap), columns fetched per table on first use.
+  const completion = useRef(new Compartment());
+  useEffect(() => {
+    let cancelled = false;
+    const cols = new Map<string, Promise<ColumnInfo[]>>();
+    const tables: { schema: string; table: string }[] = [];
+    const columnsOf = (schema: string, table: string) => {
+      const k = `${schema}.${table}`;
+      if (!cols.has(k)) cols.set(k, api.columns(conn.id, schema, table).catch(() => []));
+      return cols.get(k)!;
+    };
+    const columnSource = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
+      const before = ctx.matchBefore(/(?:[\w"]+\.)?\w*$/);
+      if (!before || (before.from === before.to && !ctx.explicit)) return null;
+      const [qual, word] = before.text.includes(".") ? before.text.split(".") : ["", before.text];
+      const doc = ctx.state.doc.toString();
+      // Tables referenced in FROM/JOIN, with optional aliases (shortcut: no subquery scoping).
+      const refs: { schema: string; table: string; alias: string }[] = [];
+      for (const m of doc.matchAll(/\b(?:from|join|update|into)\s+(?:"?(\w+)"?\.)?"?(\w+)"?(?:\s+(?:as\s+)?(?!where|join|on|group|order|limit|set|left|right|inner|outer|cross)(\w+))?/gi)) {
+        const t = tables.find((x) => x.table === m[2] && (!m[1] || x.schema === m[1]));
+        if (t) refs.push({ ...t, alias: m[3] ?? t.table });
+      }
+      const q = qual.replace(/"/g, "");
+      const targets = q ? refs.filter((r) => r.alias === q || r.table === q) : refs;
+      if (!targets.length) return null;
+      const lists = await Promise.all(targets.map((t) => columnsOf(t.schema, t.table)));
+      return {
+        from: before.to - word.length,
+        options: lists.flatMap((l, i) =>
+          l.map((c) => ({ label: c.name, type: "property", detail: `${c.data_type} · ${targets[i].alias}`, boost: 1 })),
+        ),
+      };
+    };
+    (async () => {
+      try {
+        const schemas = (await api.schemas(conn.id)).slice(0, 30);
+        const ns: Record<string, SQLNamespace> = {};
+        for (const s of schemas) {
+          const ts = await api.tables(conn.id, s);
+          ns[s] = Object.fromEntries(ts.map((t) => [t, []]));
+          tables.push(...ts.map((table) => ({ schema: s, table })));
+        }
+        if (cancelled || !view.current) return;
+        const dialect = conn.kind === "postgres" ? PostgreSQL : SQLite;
+        const defaultSchema = conn.kind === "postgres" ? "public" : "main";
+        const lang = sql({ dialect, schema: ns, defaultSchema });
+        view.current.dispatch({
+          effects: completion.current.reconfigure([lang, lang.language.data.of({ autocomplete: columnSource })]),
+        });
+      } catch {
+        // Completion is optional; the editor works without it.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [conn.id, conn.kind]);
 
   useEffect(() => {
     view.current = new EditorView({
-      doc: initialSql ?? "",
+      doc: "SELECT 1;\n",
       parent: editorHost.current!,
       extensions: [
         basicSetup,
-        sql(),
-        Prec.highest(keymap.of([{ key: "Mod-Enter", run: () => (runRef.current(), true) }])),
+        oneDark,
+        completion.current.of(sql({ dialect: conn.kind === "postgres" ? PostgreSQL : SQLite })),
+        Prec.highest(
+          keymap.of([
+            { key: "Mod-Enter", run: () => (actions.current.runStatement(), true) },
+            { key: "Shift-Mod-Enter", run: () => (actions.current.runScript(), true) },
+            { key: "Mod-.", run: () => (actions.current.stop(), true) },
+          ]),
+        ),
       ],
     });
+    view.current.focus();
+    const sync = () => setHistory(loadHistory());
+    window.addEventListener("dbcraft-history", sync);
     return () => {
+      window.removeEventListener("dbcraft-history", sync);
       view.current?.destroy();
-      if (queryId.current !== null) api.closeQuery(queryId.current);
+      gen.current++;
+      if (queryId.current !== null) api.closeQuery(queryId.current).catch(() => {});
     };
   }, []);
 
+  useEffect(() => {
+    if (active) view.current?.focus();
+  }, [active]);
+
+  const insert = (text: string) => {
+    const v = view.current!;
+    const end = v.state.doc.length;
+    const pre = end && !v.state.doc.toString().endsWith("\n\n") ? "\n\n" : "";
+    v.dispatch({ changes: { from: end, insert: pre + text }, selection: { anchor: end + pre.length, head: end + pre.length + text.length } });
+    v.focus();
+  };
+
+  const busy = phase !== "idle";
+  const shown = history.filter((h) => h.conn === conn.id && h.sql.toLowerCase().includes(historyFilter.toLowerCase()));
+
   return (
     <div className="sql-tab">
-      <div className="editor" ref={editorHost} />
-      <div className="toolbar">
-        <button onClick={run} disabled={running} title="Run (⌘↵); runs the selection if any">
-          ▶ Run
-        </button>
-        <button onClick={() => queryId.current !== null && api.cancelQuery(queryId.current)} disabled={!running}>
-          ■ Cancel
-        </button>
-        {!done && !running && <button onClick={pull}>Fetch more</button>}
-        <span className="status">{status}</span>
+      <div className="sql-main">
+        <div className="toolbar">
+          <button className="primary" onClick={runStatement} disabled={phase === "starting"} title="Runs the selection, or the statement at the cursor">
+            Run statement <kbd>⌘↵</kbd>
+          </button>
+          <button onClick={runScript} disabled={phase === "starting"}>
+            Run script <kbd>⇧⌘↵</kbd>
+          </button>
+          <button className="danger" onClick={stop} disabled={!busy}>
+            Stop <kbd>⌘.</kbd>
+          </button>
+          <span className="spacer" />
+          <button aria-pressed={showHistory} onClick={() => setShowHistory(!showHistory)}>
+            History
+          </button>
+        </div>
+        <div className="editor" ref={editorHost} />
+        <div className="statusbar" aria-live="polite">
+          {busy ? <span className="st-run">● {phase === "starting" ? "Running…" : "Fetching"}</span> : error ? <span className="st-err">● Error</span> : status && <span className="st-ok">● Done</span>}
+          <span>{status}</span>
+          {capped && (
+            <button
+              onClick={() => {
+                limit.current += ROW_LIMIT;
+                setCapped(false);
+                pull();
+              }}
+            >
+              Keep {ROW_LIMIT.toLocaleString()} more rows
+            </button>
+          )}
+          {phase === "open" && !capped && (
+            <button onClick={pull} disabled={fetching.current}>
+              Fetch more
+            </button>
+          )}
+        </div>
+        {error && <pre className="error">{error}</pre>}
+        <div className="grid">
+          <Grid columns={columns} rows={rows.current} version={version} onNearEnd={phase === "open" && !capped ? pull : undefined} />
+        </div>
       </div>
-      {error && <pre className="error">{error}</pre>}
-      <div className="grid">
-        <Grid columns={columns} rows={rows.current} version={version} onNearEnd={done ? undefined : pull} />
-      </div>
+      {showHistory && (
+        <aside className="history" aria-label="Query history">
+          <div className="history-head">
+            <b>History</b>
+            <span className="muted">{conn.name} · last 200</span>
+          </div>
+          <input aria-label="Search history" placeholder="Search history…" value={historyFilter} onChange={(e) => setHistoryFilter(e.target.value)} />
+          <div className="history-list">
+            {shown.length === 0 && <div className="muted pad">No queries yet.</div>}
+            {shown.map((h) => (
+              <button key={h.at + h.sql} className="history-item" onClick={() => insert(h.sql)} title="Add to the editor">
+                <code>{h.sql}</code>
+                <span className="muted">
+                  <span className={`st-${h.status === "ok" ? "ok" : h.status === "error" ? "err" : "run"}`}>{h.status}</span> · {h.detail} · {ago(h.at)}
+                </span>
+              </button>
+            ))}
+          </div>
+        </aside>
+      )}
     </div>
   );
 }
