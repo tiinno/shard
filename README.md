@@ -11,7 +11,7 @@ For tables with a primary key, a cell edit shows the UPDATE before it is applied
 
 ```sh
 pnpm install
-cargo tauri dev        # or: pnpm tauri dev
+cargo tauri dev        # or: pnpm tauri dev (the local CLI is pinned to 2.11)
 ```
 
 `rust-toolchain.toml` pins `stable` (tested with 1.86). The Tauri crates resolve to versions
@@ -24,7 +24,18 @@ rustc 1.86, install the CLI with `cargo install tauri-cli --version 2.11.5 --loc
 cd src-tauri
 cargo test                                              # SQLite in-memory driver tests
 DBCRAFT_PG_URL=postgres://postgres:pw@localhost:5432/postgres cargo test   # + Postgres smoke test
+cd .. && pnpm test                                      # statement splitter (node --test)
 ```
+
+## Using it
+
+- `⌘↵` runs the selection, or the statement under the cursor; `⇧⌘↵` runs the whole script;
+  `⌘.` stops. `⌘T` opens a SQL editor on the current connection.
+- History (per connection, last 200, kept in the webview's localStorage) holds SQL text and
+  outcome only, never result rows.
+- Tag a connection dev / staging / prod: its colour shows on tabs and the window edge, and
+  the edit confirmation names it.
+- Results keep at most 100,000 rows in memory unless you choose to keep more.
 
 ## Layout
 
@@ -39,7 +50,8 @@ DBCRAFT_PG_URL=postgres://postgres:pw@localhost:5432/postgres cargo test   # + P
 
 Each query runs in its own task on a dedicated pooled connection and sends rows through a
 bounded channel. The UI pulls 500 rows at a time as you scroll, so a large result never loads
-all at once. Cancel calls `pg_cancel_backend` on Postgres and aborts the task on SQLite.
+all at once. Cancel calls `pg_cancel_backend` over a fresh connection on Postgres (so it works when the
+pool is busy) and aborts the task on SQLite.
 Values are shown as text: Postgres un-parameterized SQL uses the simple-query protocol (text
 format), so every column type renders without per-type decoders.
 
@@ -55,8 +67,14 @@ process lazily the first time a connection of that kind is opened.
 ## Known limits (v1)
 
 - Connections can be added and deleted but not edited.
-- Editing can't set a cell to NULL (an empty edit writes `''`). Tables without a primary
-  key are read-only, including SQLite rowid tables.
+- Tables without a primary key are read-only, including SQLite rowid tables. Rows whose key
+  value is NULL are read-only too.
+- Each open result holds one pooled connection (Postgres pool: 5) until it is read to the end
+  or stopped.
+- There is no transaction mode: a raw `BEGIN` leaves its pooled connection idle in a
+  transaction. Use single statements or a full `BEGIN; …; COMMIT;` script.
+- Column completion follows `FROM`/`JOIN` names and aliases in the editor, without subquery
+  scoping.
 - A multi-statement script shows only its first result set.
 - SQLite cancel stops between rows, not inside one long-running step.
 - Keychain backends are enabled for macOS and Windows only.
