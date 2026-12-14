@@ -124,3 +124,21 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .change { display: grid; grid-template-columns: 90px 1fr; gap: 6px 12px; }
 .change del { color: #ff9ea3; } .change ins { color: #8ee2b5; text-decoration: none; }
 .sql-preview { background: var(--bg); border: 1px solid var(--line); padding: 12px; border-radius: 8px; font: 12px/1.6 var(--mono); max-height: 200px; overflow: auto; }
+
+/* Backup and restore */
+.seg.three { grid-template-columns: repeat(3, 1fr); }
+.seg button b { display: block; }
+.pick { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.pick > li + li { border-top: 1px solid var(--line); }
+.pick-row { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; }
+.pick-tables { list-style: none; margin: 0; padding: 0 10px 8px 32px; columns: 2; }
+.modal label.check, label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--text); }
+.check input { width: auto; margin: 0; }
+button.link { background: none; border: none; color: var(--accent); padding: 2px 4px; }
+button.link:disabled { color: var(--muted); }
+.job { display: flex; flex-direction: column; gap: 4px; }
+.job progress { width: 100%; accent-color: var(--accent); }
+.warnings { margin: 0; padding: 6px 10px 6px 26px; color: var(--staging); background: #2b2416; border-radius: 6px; font-size: 12px; }
+.file-row { display: flex; gap: 8px; }
+.file-row input { flex: 1; }
+.prod-text { color: var(--prod); }

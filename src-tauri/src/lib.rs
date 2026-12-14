@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod driver;
 pub mod store;
 
@@ -5,10 +6,16 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use std::path::{Path, PathBuf};
+
 use serde::Serialize;
+use tauri::ipc::Channel;
 use tauri::{Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use tokio::sync::OnceCell;
 
+use backup::restore::{self, Mode};
+use backup::{Job, Progress, Selection, Summary};
 use driver::{Cancel, Column, ColumnInfo, Cursor, Driver, Page, Result, Session};
 use store::{ConnConfig, Store, Target};
 
@@ -26,6 +33,8 @@ struct App {
     next_cursor: AtomicU64,
     /// Manual-commit transactions by id, with the connection id they belong to.
     sessions: Mutex<HashMap<u64, (String, Arc<dyn Session>)>>,
+    /// Running backups and restores by the id the UI gave them, for cancel.
+    jobs: Mutex<HashMap<u64, Arc<Job>>>,
 }
 
 impl App {
@@ -60,6 +69,14 @@ impl App {
         if let Some(d) = cell.and_then(|c| c.get().cloned()) {
             d.close().await;
         }
+    }
+
+    fn start_job(&self, id: u64, progress: Channel<Progress>) -> Arc<Job> {
+        let job = Arc::new(Job::new(move |p| {
+            let _ = progress.send(p);
+        }));
+        self.jobs.lock().unwrap().insert(id, job.clone());
+        job
     }
 
     async fn fetch(&self, query_id: u64, max: usize) -> Result<Page> {
@@ -244,9 +261,104 @@ async fn execute(app: State<'_, App>, id: String, sql: String) -> Result<u64> {
     Ok(driver::run_all(d.as_ref(), &sql).await?.rows_affected)
 }
 
+/// Native open/save panel; `None` when the user cancels.
+#[tauri::command]
+async fn pick_file(app: tauri::AppHandle, save: bool, name: Option<String>, filter: String, ext: Vec<String>) -> Option<String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let exts: Vec<&str> = ext.iter().map(String::as_str).collect();
+    let d = app.dialog().file().add_filter(filter, &exts);
+    let done = move |p: Option<tauri_plugin_dialog::FilePath>| {
+        let _ = tx.send(p.and_then(|p| p.into_path().ok()));
+    };
+    if save {
+        d.set_file_name(name.unwrap_or_default()).save_file(done);
+    } else {
+        d.pick_file(done);
+    }
+    rx.await.ok().flatten().map(|p| p.display().to_string())
+}
+
+/// What a backup file says about itself (None for SQL files not made by db-craft).
+#[tauri::command]
+fn backup_info(path: String) -> Result<Option<backup::Header>> {
+    restore::read_header(Path::new(&path))
+}
+
+#[tauri::command]
+async fn backup(app: State<'_, App>, id: String, path: String, selection: Selection, job: u64, progress: Channel<Progress>) -> Result<Summary> {
+    let conf = app.store.get(&id)?;
+    let j = app.start_job(job, progress);
+    let r = async {
+        let mut out = backup::Output::create(Path::new(&path))?;
+        let mut summary = match &conf.target {
+            Target::Postgres { url } => backup::pg::dump(&store::pg_options(url, app.store.password(&id)?)?, &selection, &mut out, &j).await?,
+            Target::Sqlite { path } => backup::sqlite::dump(path, &selection, &mut out, &j).await?,
+        };
+        summary.bytes = out.finish()?;
+        Ok(summary)
+    }
+    .await;
+    app.jobs.lock().unwrap().remove(&job);
+    r
+}
+
+#[derive(Serialize)]
+struct Restored {
+    summary: Summary,
+    /// The saved connection added for a new database.
+    added: Option<ConnConfig>,
+}
+
+#[tauri::command]
+async fn restore(app: State<'_, App>, id: String, path: String, mode: Mode, add: bool, job: u64, progress: Channel<Progress>) -> Result<Restored> {
+    let conf = app.store.get(&id)?;
+    if matches!(mode, Mode::Replace) {
+        // Our own pool must not hold the file (SQLite) or locks (Postgres) while it is replaced.
+        app.disconnect(&id).await;
+    }
+    let password = app.store.password(&id)?;
+    let j = app.start_job(job, progress);
+    let file = Path::new(&path);
+    let r = match &conf.target {
+        Target::Postgres { url } => restore::postgres(&store::pg_options(url, password.clone())?, file, &mode, &j).await,
+        Target::Sqlite { path } => {
+            let target = match &mode {
+                Mode::New { name } => PathBuf::from(name),
+                _ => PathBuf::from(path),
+            };
+            restore::sqlite(&target, file, &mode, &j).await
+        }
+    };
+    app.jobs.lock().unwrap().remove(&job);
+    let summary = r?;
+    let added = match (&mode, add) {
+        (Mode::New { name }, true) => {
+            let (target, label) = match &conf.target {
+                Target::Postgres { url } => {
+                    let mut u = url::Url::parse(url).map_err(|e| e.to_string())?;
+                    u.set_path(&format!("/{}", name.trim()));
+                    (Target::Postgres { url: u.into() }, name.trim().to_owned())
+                }
+                Target::Sqlite { .. } => (Target::Sqlite { path: name.clone() }, store::default_name(&Target::Sqlite { path: name.clone() })),
+            };
+            Some(app.store.add(format!("{} · {label}", conf.name), conf.env.clone(), target, password)?)
+        }
+        _ => None,
+    };
+    Ok(Restored { summary, added })
+}
+
+#[tauri::command]
+fn cancel_job(app: State<'_, App>, job: u64) {
+    if let Some(j) = app.jobs.lock().unwrap().get(&job) {
+        j.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
             let store = Store::new(&dir);
@@ -259,6 +371,7 @@ pub fn run() {
                 cursors: Default::default(),
                 next_cursor: AtomicU64::new(1),
                 sessions: Default::default(),
+                jobs: Default::default(),
             });
             Ok(())
         })
@@ -283,6 +396,11 @@ pub fn run() {
             table_page,
             update_sql,
             execute,
+            pick_file,
+            backup_info,
+            backup,
+            restore,
+            cancel_job,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -179,15 +179,17 @@ pub fn split_password(target: Target, password: Option<String>) -> Result<(Targe
     }
 }
 
+pub fn pg_options(url: &str, password: Option<String>) -> Result<PgConnectOptions> {
+    let mut opts: PgConnectOptions = url.parse().map_err(|e: sqlx::Error| e.to_string())?;
+    if let Some(pw) = password {
+        opts = opts.password(&pw);
+    }
+    Ok(opts.application_name("db-craft"))
+}
+
 pub async fn open(target: &Target, password: Option<String>) -> Result<Arc<dyn Driver>> {
     Ok(match target {
-        Target::Postgres { url } => {
-            let mut opts: PgConnectOptions = url.parse().map_err(|e: sqlx::Error| e.to_string())?;
-            if let Some(pw) = password {
-                opts = opts.password(&pw);
-            }
-            Arc::new(Postgres::connect(opts.application_name("db-craft")).await?)
-        }
+        Target::Postgres { url } => Arc::new(Postgres::connect(pg_options(url, password)?).await?),
         Target::Sqlite { path } => Arc::new(Sqlite::open_file(path).await?),
     })
 }

@@ -1,0 +1,170 @@
+//! Backup (dump to a .sql file) and restore (run a .sql file), without pg_dump or sqlite3.
+//! Postgres dumps use `COPY ... FROM stdin` blocks like pg_dump's plain format, so psql can
+//! read them too; restore also accepts pg_dump plain files and sqlite3 `.dump` output.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+use crate::driver::Result;
+
+pub mod pg;
+pub mod restore;
+pub mod split;
+pub mod sqlite;
+
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Content {
+    All,
+    SchemaOnly,
+    DataOnly,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Selection {
+    pub schemas: Vec<String>,
+    /// `None` = every table and view of `schemas`; otherwise only these (schema, name) pairs.
+    pub tables: Option<Vec<(String, String)>>,
+    pub content: Content,
+}
+
+impl Selection {
+    fn wants(&self, schema: &str, name: &str) -> bool {
+        match &self.tables {
+            None => self.schemas.iter().any(|s| s == schema),
+            Some(t) => t.iter().any(|(s, n)| s == schema && n == name),
+        }
+    }
+}
+
+/// First line of every db-craft dump; restore reads it to know whether "replace" is safe.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Header {
+    pub dialect: String,
+    pub schemas: Vec<String>,
+    /// Every table and view of `schemas` is in the dump (no table picking).
+    pub whole: bool,
+    pub content: Content,
+}
+
+const HEADER_PREFIX: &str = "-- db-craft-dump: ";
+
+impl Header {
+    fn line(&self) -> String {
+        format!("{HEADER_PREFIX}{}\n", serde_json::to_string(self).unwrap())
+    }
+
+    pub fn parse(first_line: &str) -> Option<Self> {
+        serde_json::from_str(first_line.trim_end().strip_prefix(HEADER_PREFIX)?).ok()
+    }
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Progress {
+    pub done: u64,
+    pub total: u64,
+    pub label: String,
+}
+
+/// A running backup or restore: progress goes out through `report`, `cancel` stops it.
+pub struct Job {
+    pub cancelled: AtomicBool,
+    report: Box<dyn Fn(Progress) + Send + Sync>,
+    last: AtomicU64,
+}
+
+impl Job {
+    pub fn new(report: impl Fn(Progress) + Send + Sync + 'static) -> Self {
+        Self { cancelled: AtomicBool::new(false), report: Box::new(report), last: AtomicU64::new(u64::MAX) }
+    }
+
+    pub fn check(&self) -> Result<()> {
+        if self.cancelled.load(Ordering::Relaxed) { Err("cancelled".into()) } else { Ok(()) }
+    }
+
+    /// Reports at most about 200 steps, so a restore of a million INSERTs does not flood the UI.
+    pub fn progress(&self, done: u64, total: u64, label: impl Into<String>) {
+        let last = self.last.load(Ordering::Relaxed);
+        if last != u64::MAX && done != total && done.saturating_sub(last) < (total / 200).max(1) {
+            return;
+        }
+        self.last.store(done, Ordering::Relaxed);
+        (self.report)(Progress { done, total, label: label.into() });
+    }
+}
+
+#[derive(Serialize, Debug, Default)]
+pub struct Summary {
+    pub warnings: Vec<String>,
+    pub bytes: u64,
+}
+
+pub fn quote_ident(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+fn io(e: std::io::Error) -> String {
+    e.to_string()
+}
+
+/// Writes to `<path>.part` and renames on success, so a failed or cancelled backup
+/// never leaves a truncated file under the chosen name.
+pub struct Output {
+    tmp: PathBuf,
+    path: PathBuf,
+    w: std::io::BufWriter<std::fs::File>,
+}
+
+impl Output {
+    pub fn create(path: &Path) -> Result<Self> {
+        let tmp = path.with_extension("sql.part");
+        let f = std::fs::File::create(&tmp).map_err(io)?;
+        Ok(Self { tmp, path: path.to_owned(), w: std::io::BufWriter::with_capacity(1 << 20, f) })
+    }
+
+    pub fn put(&mut self, s: &str) -> Result<()> {
+        self.w.write_all(s.as_bytes()).map_err(io)
+    }
+
+    pub fn finish(mut self) -> Result<u64> {
+        self.w.flush().map_err(io)?;
+        std::fs::rename(&self.tmp, &self.path).map_err(io)?;
+        Ok(std::fs::metadata(&self.path).map_err(io)?.len())
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        // After a successful finish the .part file is gone and this does nothing.
+        let _ = std::fs::remove_file(&self.tmp);
+    }
+}
+
+/// Order `nodes` so each comes after the nodes it depends on (`(node, depends_on)` edges).
+/// A cycle is cut where it is found, keeping the input order there.
+pub fn topo<T: PartialEq + Clone>(nodes: &[T], deps: &[(T, T)]) -> Vec<T> {
+    fn visit<T: PartialEq + Clone>(i: usize, nodes: &[T], deps: &[(T, T)], seen: &mut [bool], out: &mut Vec<T>) {
+        if seen[i] {
+            return;
+        }
+        seen[i] = true;
+        for (_, d) in deps.iter().filter(|(a, b)| *a == nodes[i] && *b != nodes[i]) {
+            if let Some(j) = nodes.iter().position(|n| n == d) {
+                visit(j, nodes, deps, seen, out);
+            }
+        }
+        out.push(nodes[i].clone());
+    }
+    let mut seen = vec![false; nodes.len()];
+    let mut out = Vec::with_capacity(nodes.len());
+    for i in 0..nodes.len() {
+        visit(i, nodes, deps, &mut seen, &mut out);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

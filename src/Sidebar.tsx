@@ -124,7 +124,18 @@ function SchemaNode({ conn, schema, open }: { conn: ConnConfig; schema: string; 
   );
 }
 
-export function ConnectionTree(props: { conns: ConnConfig[]; filter: string; open: Open; onDelete: (c: ConnConfig) => void; onEdit: (c: ConnConfig) => void; onDisconnect: (c: ConnConfig) => void }) {
+type ConnAction = (c: ConnConfig) => void;
+
+export function ConnectionTree(props: {
+  conns: ConnConfig[];
+  filter: string;
+  open: Open;
+  onDelete: ConnAction;
+  onEdit: ConnAction;
+  onDisconnect: ConnAction;
+  onBackup: ConnAction;
+  onRestore: ConnAction;
+}) {
   const { open } = props;
   return (
     <Filter.Provider value={props.filter}>
@@ -143,6 +154,12 @@ export function ConnectionTree(props: { conns: ConnConfig[]; filter: string; ope
             <>
               <button className="icon" title="New SQL editor (⌘T)" aria-label={`New SQL editor for ${c.name}`} onClick={() => open.sql(c)}>
                 SQL
+              </button>
+              <button className="icon" title="Back up to a .sql file" aria-label={`Back up ${c.name}`} onClick={() => props.onBackup(c)}>
+                ⤓
+              </button>
+              <button className="icon" title="Restore from a .sql file" aria-label={`Restore into ${c.name}`} onClick={() => props.onRestore(c)}>
+                ⤒
               </button>
               <button className="icon" title="Disconnect" aria-label={`Disconnect ${c.name}`} onClick={() => props.onDisconnect(c)}>
                 ⏏

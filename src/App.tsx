@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ConnConfig } from "./api";
+import { BackupDialog, RestoreDialog } from "./Backup";
 import { ENV_LABEL, EnvTag } from "./env";
 import { ConnectionDialog, ConnectionTree } from "./Sidebar";
 import { SqlTab } from "./SqlTab";
@@ -17,6 +18,8 @@ export default function App() {
   const [active, setActive] = useState("");
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<ConnConfig>();
+  const [backingUp, setBackingUp] = useState<ConnConfig>();
+  const [restoring, setRestoring] = useState<ConnConfig>();
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
   const [treeKey, setTreeKey] = useState(0);
@@ -128,7 +131,7 @@ export default function App() {
             No connections yet. <button onClick={() => setAdding(true)}>Add connection</button>
           </div>
         )}
-        <ConnectionTree key={treeKey} conns={conns} filter={filter} open={open} onDelete={remove} onEdit={setEditing} onDisconnect={disconnect} />
+        <ConnectionTree key={treeKey} conns={conns} filter={filter} open={open} onDelete={remove} onEdit={setEditing} onDisconnect={disconnect} onBackup={setBackingUp} onRestore={setRestoring} />
       </nav>
       <main>
         <div className="tabs" role="tablist">
@@ -171,6 +174,23 @@ export default function App() {
           onSaved={(c) => {
             setConns([...conns, c]);
             setAdding(false);
+          }}
+        />
+      )}
+      {backingUp && <BackupDialog conn={backingUp} onClose={() => setBackingUp(undefined)} />}
+      {restoring && (
+        <RestoreDialog
+          conn={restoring}
+          onClose={() => setRestoring(undefined)}
+          onBeforeReplace={() => {
+            if (!discardOk(tabs.filter((t) => t.connId === restoring.id))) return false;
+            // The backend disconnects; its tabs would only show errors afterwards.
+            keep(tabs.filter((t) => t.connId !== restoring.id));
+            return true;
+          }}
+          onDone={(added) => {
+            if (added) setConns((cs) => [...cs, added]);
+            setTreeKey((k) => k + 1);
           }}
         />
       )}
