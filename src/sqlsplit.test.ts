@@ -1,7 +1,7 @@
 // Run with: pnpm test  (node --test, type stripping)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { splitStatements, statementAt } from "./sqlsplit.ts";
+import { splitStatements, statementAt, transactionControl } from "./sqlsplit.ts";
 
 test("splits on top-level semicolons only", () => {
   const sql = `SELECT 'a;b', "x;y" FROM t; -- c;d
@@ -31,4 +31,13 @@ test("picks the statement under or just before the cursor", () => {
 test("spans map back to the source text", () => {
   const sql = "  select 1 ;  select 2";
   for (const s of splitStatements(sql)) assert.equal(sql.slice(s.from, s.to), s.text);
+});
+
+test("finds statements that control the transaction themselves", () => {
+  assert.equal(transactionControl("UPDATE t SET a = 1; -- done\nCOMMIT;"), "COMMIT");
+  assert.equal(transactionControl("/* x */ begin"), "BEGIN");
+  assert.equal(transactionControl("ROLLBACK"), "ROLLBACK");
+  assert.equal(transactionControl("rollback to savepoint s1"), null);
+  assert.equal(transactionControl("SELECT 'commit'; SELECT ending FROM t"), null);
+  assert.equal(transactionControl("START TRANSACTION"), "START");
 });

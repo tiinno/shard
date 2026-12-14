@@ -9,7 +9,7 @@ use serde::Serialize;
 use tauri::{Manager, State};
 use tokio::sync::OnceCell;
 
-use driver::{Cancel, Column, ColumnInfo, Cursor, Driver, Page, Result};
+use driver::{Cancel, Column, ColumnInfo, Cursor, Driver, Page, Result, Session};
 use store::{ConnConfig, Store, Target};
 
 struct OpenCursor {
@@ -24,6 +24,8 @@ struct App {
     drivers: Mutex<HashMap<String, Arc<OnceCell<Arc<dyn Driver>>>>>,
     cursors: Mutex<HashMap<u64, OpenCursor>>,
     next_cursor: AtomicU64,
+    /// Manual-commit transactions by id, with the connection id they belong to.
+    sessions: Mutex<HashMap<u64, (String, Arc<dyn Session>)>>,
 }
 
 impl App {
@@ -39,7 +41,21 @@ impl App {
         Ok(d.clone())
     }
 
+    fn session(&self, session: u64) -> Result<Arc<dyn Session>> {
+        let s = self.sessions.lock().unwrap().get(&session).map(|(_, s)| s.clone());
+        s.ok_or_else(|| "transaction is closed".into())
+    }
+
     async fn disconnect(&self, id: &str) {
+        // Open transactions are rolled back, never committed implicitly.
+        let ended: Vec<_> = {
+            let mut sessions = self.sessions.lock().unwrap();
+            let ids: Vec<u64> = sessions.iter().filter(|(_, (c, _))| c == id).map(|(k, _)| *k).collect();
+            ids.into_iter().filter_map(|k| sessions.remove(&k)).collect()
+        };
+        for (_, s) in ended {
+            s.close().await;
+        }
         let cell = self.drivers.lock().unwrap().remove(id);
         if let Some(d) = cell.and_then(|c| c.get().cloned()) {
             d.close().await;
@@ -128,13 +144,45 @@ async fn columns(app: State<'_, App>, id: String, schema: String, table: String)
 
 /// Start a query and return its id at once, so the UI can cancel while the first page is pending.
 #[tauri::command]
-async fn run_query(app: State<'_, App>, id: String, sql: String) -> Result<u64> {
-    let cursor = app.driver(&id).await?.query(&sql).await?;
+async fn run_query(app: State<'_, App>, id: String, sql: String, session: Option<u64>) -> Result<u64> {
+    let cursor = match session {
+        Some(s) => app.session(s)?.query(&sql).await?,
+        None => app.driver(&id).await?.query(&sql).await?,
+    };
     let query_id = app.next_cursor.fetch_add(1, Ordering::Relaxed);
     let cancel = cursor.canceller();
     let cursor = Arc::new(tokio::sync::Mutex::new(cursor));
     app.cursors.lock().unwrap().insert(query_id, OpenCursor { cursor, cancel });
     Ok(query_id)
+}
+
+/// Start manual-commit mode for a SQL tab: a transaction on a connection of its own.
+#[tauri::command]
+async fn begin_session(app: State<'_, App>, id: String) -> Result<u64> {
+    let s = app.driver(&id).await?.session().await?;
+    let session = app.next_cursor.fetch_add(1, Ordering::Relaxed);
+    app.sessions.lock().unwrap().insert(session, (id, s));
+    Ok(session)
+}
+
+#[tauri::command]
+async fn commit_session(app: State<'_, App>, session: u64) -> Result<()> {
+    app.session(session)?.commit().await
+}
+
+#[tauri::command]
+async fn rollback_session(app: State<'_, App>, session: u64) -> Result<()> {
+    app.session(session)?.rollback().await
+}
+
+/// Roll back and close the session's connection.
+#[tauri::command]
+async fn end_session(app: State<'_, App>, session: u64) -> Result<()> {
+    let s = app.sessions.lock().unwrap().remove(&session);
+    if let Some((_, s)) = s {
+        s.close().await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -210,6 +258,7 @@ pub fn run() {
                 drivers: Default::default(),
                 cursors: Default::default(),
                 next_cursor: AtomicU64::new(1),
+                sessions: Default::default(),
             });
             Ok(())
         })
@@ -224,6 +273,10 @@ pub fn run() {
             tables,
             columns,
             run_query,
+            begin_session,
+            commit_session,
+            rollback_session,
+            end_session,
             fetch_more,
             cancel_query,
             close_query,

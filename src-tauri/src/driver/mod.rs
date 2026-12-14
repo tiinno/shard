@@ -50,6 +50,8 @@ pub trait Driver: Send + Sync {
     /// Start running `sql` (one or more statements). Rows are pulled lazily
     /// through the returned cursor so large results never load all at once.
     async fn query(&self, sql: &str) -> Result<Box<dyn Cursor>>;
+    /// Open a transaction on a connection of its own (outside the pool).
+    async fn session(&self) -> Result<Arc<dyn Session>>;
     async fn close(&self);
 
     fn quote_ident(&self, ident: &str) -> String {
@@ -85,6 +87,18 @@ pub trait Cursor: Send {
     async fn fetch(&mut self, max: usize) -> Result<Page>;
     /// A handle that can stop the running statement while `fetch` is awaiting.
     fn canceller(&self) -> Arc<dyn Cancel>;
+}
+
+/// A manual-commit transaction. Statements run one at a time on the same connection.
+#[async_trait]
+pub trait Session: Send + Sync {
+    async fn query(&self, sql: &str) -> Result<Box<dyn Cursor>>;
+    /// Commit and start the next transaction. Refuses when the transaction was interrupted.
+    async fn commit(&self) -> Result<()>;
+    /// Roll back and start the next transaction.
+    async fn rollback(&self) -> Result<()>;
+    /// Roll back; the connection closes when the session is dropped.
+    async fn close(&self);
 }
 
 #[async_trait]

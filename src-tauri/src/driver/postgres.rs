@@ -1,13 +1,17 @@
 use std::time::Duration;
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
-use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+use sqlx::Connection;
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions};
 
 use super::native::{self, ServerCancel};
-use super::{ColumnInfo, Cursor, Driver, Result};
+use super::{ColumnInfo, Cursor, Driver, Result, Session};
 
 pub struct Postgres {
     pool: PgPool,
+    /// Already carries `application_name`, so session connections are labelled too.
     opts: PgConnectOptions,
 }
 
@@ -78,12 +82,20 @@ impl Driver for Postgres {
     async fn query(&self, sql: &str) -> Result<Box<dyn Cursor>> {
         let mut conn = self.pool.acquire().await.map_err(err)?;
         let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *conn).await.map_err(err)?;
-        Ok(Box::new(native::spawn(
+        Ok(Box::new(native::spawn::<sqlx::Postgres, _>(
             conn,
             sql.to_owned(),
             |r| r.rows_affected(),
             ServerCancel::Postgres(self.opts.clone(), pid),
+            None,
         )))
+    }
+
+    async fn session(&self) -> Result<Arc<dyn Session>> {
+        let mut conn = PgConnection::connect_with(&self.opts).await.map_err(err)?;
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut conn).await.map_err(err)?;
+        let cancel = ServerCancel::Postgres(self.opts.clone(), pid);
+        Ok(Arc::new(native::NativeSession::<sqlx::Postgres>::begin(conn, |r| r.rows_affected(), cancel, true).await?))
     }
 
     async fn close(&self) {

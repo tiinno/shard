@@ -86,10 +86,11 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .editor { height: 35%; min-height: 80px; border-bottom: 1px solid var(--line); overflow: auto; resize: vertical; }
 .editor .cm-editor { height: 100%; font: 13px var(--mono); }
 .editor .cm-editor, .editor .cm-gutters { background: var(--bg) !important; }
-.toolbar { height: 40px; flex: none; display: flex; gap: 8px; align-items: center; padding: 0 12px; border-bottom: 1px solid var(--line); }
+.toolbar { height: 40px; flex: none; display: flex; gap: 8px; align-items: center; padding: 0 12px; border-bottom: 1px solid var(--line); overflow-x: auto; }
 .toolbar button { height: 28px; }
 .statusbar { display: flex; gap: 14px; align-items: center; padding: 0 12px; min-height: 32px; flex: none; background: var(--panel); border-bottom: 1px solid var(--line); color: var(--text-2); font-size: 12px; }
 .statusbar button { padding: 1px 8px; font-size: 12px; }
+.toolbar > button { white-space: nowrap; flex-shrink: 0; }
 .st-ok { color: var(--dev); } .st-err { color: var(--prod); } .st-run { color: var(--staging); }
 .status { color: var(--text-2); }
 .grid { flex: 1; min-height: 0; position: relative; }

@@ -8,7 +8,7 @@ import { PostgreSQL, SQLite, SQLNamespace, sql } from "@codemirror/lang-sql";
 import { api, Column, ColumnInfo, ConnConfig, Row } from "./api";
 import { CopyCsvButton, Grid, useCsvRef } from "./Grid";
 import { addHistory, ago, HistoryEntry, loadHistory } from "./history";
-import { statementAt } from "./sqlsplit";
+import { statementAt, transactionControl } from "./sqlsplit";
 
 const PAGE = 500;
 /** Rows kept in memory per result before auto-loading stops; the user can raise it. */
@@ -16,7 +16,8 @@ const ROW_LIMIT = 100_000;
 
 type Phase = "idle" | "starting" | "open";
 
-export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) {
+/** `onPending` reports statements run in the open transaction since the last commit or rollback. */
+export function SqlTab({ conn, active, onPending }: { conn: ConnConfig; active: boolean; onPending?: (n: number) => void }) {
   const editorHost = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>();
   const rows = useRef<Row[]>([]);
@@ -37,6 +38,15 @@ export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) 
   const [showHistory, setShowHistory] = useState(true);
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
   const [historyFilter, setHistoryFilter] = useState("");
+  // Manual-commit mode: a transaction on its own connection; null = auto-commit.
+  const session = useRef<number | null>(null);
+  const [inTx, setInTx] = useState(false);
+  const [pending, setPendingState] = useState(0);
+  const [txBusy, setTxBusy] = useState(false);
+  const setPending = (n: number) => {
+    setPendingState(n);
+    onPending?.(n);
+  };
 
   const record = (s: HistoryEntry["status"], detail: string) => {
     if (run.current.recorded) return;
@@ -88,6 +98,8 @@ export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) 
     async (text: string) => {
       text = text.trim();
       if (!text) return;
+      const control = session.current !== null && transactionControl(text);
+      if (control) return setError(`${control} is not run in transaction mode: use the Commit and Rollback buttons.`);
       const g = ++gen.current;
       if (queryId.current !== null) api.closeQuery(queryId.current).catch(() => {});
       queryId.current = null;
@@ -102,7 +114,9 @@ export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) 
       setStatus("Running…");
       setPhase("starting");
       try {
-        const id = await api.runQuery(conn.id, text);
+        const inSession = session.current;
+        const id = await api.runQuery(conn.id, text, inSession ?? undefined);
+        if (inSession !== null && inSession === session.current) setPending(pendingRef.current + 1);
         if (g !== gen.current) return void api.closeQuery(id).catch(() => {}); // stopped or superseded meanwhile
         queryId.current = id;
         setPhase("open");
@@ -117,6 +131,49 @@ export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) 
     },
     [conn.id, pull],
   );
+
+  const pendingRef = useRef(0);
+  pendingRef.current = pending;
+
+  /** Commit, roll back, or leave the transaction. A statement still streaming is stopped first. */
+  const txAction = async (kind: "commit" | "rollback" | "begin" | "end") => {
+    if (queryId.current !== null) stop();
+    setTxBusy(true);
+    setError("");
+    const s = session.current;
+    try {
+      if (kind === "begin") {
+        session.current = await api.beginSession(conn.id);
+        setInTx(true);
+      } else if (s !== null && kind === "commit") {
+        await api.commitSession(s);
+        setStatus("Committed");
+      } else if (s !== null && kind === "rollback") {
+        try {
+          await api.rollbackSession(s);
+        } catch {
+          // The connection is in an unknown state (e.g. a stopped SQLite statement): start over.
+          await api.endSession(s);
+          session.current = await api.beginSession(conn.id);
+        }
+        setStatus("Rolled back");
+      } else if (s !== null && kind === "end") {
+        session.current = null;
+        setInTx(false);
+        await api.endSession(s);
+      }
+      if (kind !== "begin") setPending(0);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setTxBusy(false);
+    }
+  };
+  const toggleAutoCommit = () => {
+    if (!inTx) return txAction("begin");
+    if (pending && !confirm(`Roll back ${pending} uncommitted statement(s) and return to auto-commit?`)) return;
+    txAction("end");
+  };
 
   /** Stop the statement but keep the rows already shown. */
   const stop = useCallback(() => {
@@ -229,6 +286,8 @@ export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) 
       view.current?.destroy();
       gen.current++;
       if (queryId.current !== null) api.closeQuery(queryId.current).catch(() => {});
+      // Closing the tab rolls back; App asks first when work is uncommitted.
+      if (session.current !== null) api.endSession(session.current).catch(() => {});
     };
   }, []);
 
@@ -254,13 +313,31 @@ export function SqlTab({ conn, active }: { conn: ConnConfig; active: boolean }) 
           <button className="primary" onClick={runStatement} disabled={phase === "starting"} title="Runs the selection, or the statement at the cursor">
             Run statement <kbd>⌘↵</kbd>
           </button>
-          <button onClick={runScript} disabled={phase === "starting"}>
-            Run script <kbd>⇧⌘↵</kbd>
+          <button onClick={runScript} disabled={phase === "starting"} title="Run the whole editor (⇧⌘↵)">
+            Run script
           </button>
-          <button className="danger" onClick={stop} disabled={!busy}>
-            Stop <kbd>⌘.</kbd>
+          <button className="danger" onClick={stop} disabled={!busy} title="Stop (⌘.)">
+            Stop
           </button>
           <span className="spacer" />
+          <button
+            aria-pressed={!inTx}
+            onClick={toggleAutoCommit}
+            disabled={txBusy}
+            title={inTx ? "Manual commit: statements run in one transaction until you commit or roll back" : "Each statement commits on its own. Turn off to work in a transaction."}
+          >
+            Auto-commit
+          </button>
+          {inTx && (
+            <>
+              <button className="primary" onClick={() => txAction("commit")} disabled={txBusy || !pending} title={`${pending} uncommitted statement(s)`} aria-live="polite">
+                Commit{pending ? ` (${pending})` : ""}
+              </button>
+              <button onClick={() => txAction("rollback")} disabled={txBusy || !pending}>
+                Rollback
+              </button>
+            </>
+          )}
           {columns.length > 0 && <CopyCsvButton csvRef={csvRef} />}
           <button aria-pressed={showHistory} onClick={() => setShowHistory(!showHistory)}>
             History

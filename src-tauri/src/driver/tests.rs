@@ -179,3 +179,92 @@ async fn postgres_smoke() {
     drop(cursors);
     run_all(&db, "DROP TABLE dbcraft_t").await.unwrap();
 }
+
+async fn count(db: &dyn Driver, sql: &str) -> String {
+    run_all(db, sql).await.unwrap().rows[0][0].clone().unwrap()
+}
+
+async fn session_rows(s: &dyn Session, sql: &str) -> Result<Page> {
+    let mut c = s.query(sql).await?;
+    c.fetch(usize::MAX).await
+}
+
+#[tokio::test]
+async fn sqlite_session_commits_and_rolls_back() {
+    let path = std::env::temp_dir().join(format!("dbcraft-tx-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let opts = SqliteConnectOptions::new().filename(&path).create_if_missing(true);
+    let db = Sqlite::connect(opts, 2).await.unwrap();
+    run_all(&db, "CREATE TABLE t (n INTEGER)").await.unwrap();
+
+    let s = db.session().await.unwrap();
+    session_rows(s.as_ref(), "INSERT INTO t VALUES (1)").await.unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM t").await, "0", "uncommitted rows are invisible to the pool");
+    s.rollback().await.unwrap();
+    assert_eq!(session_rows(s.as_ref(), "SELECT count(*) FROM t").await.unwrap().rows[0][0].as_deref(), Some("0"));
+
+    // A failing statement leaves the transaction usable.
+    session_rows(s.as_ref(), "INSERT INTO t VALUES (2)").await.unwrap();
+    assert!(session_rows(s.as_ref(), "INSERT INTO nope VALUES (1)").await.is_err());
+    s.commit().await.unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM t").await, "1");
+
+    // Aborting a running statement leaves the transaction untrusted: commit refuses, rollback recovers.
+    session_rows(s.as_ref(), "INSERT INTO t VALUES (3)").await.unwrap();
+    let mut cur = s
+        .query("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n")
+        .await
+        .unwrap();
+    cur.fetch(10).await.unwrap();
+    cur.canceller().cancel().await.unwrap();
+    drop(cur);
+    assert!(s.commit().await.unwrap_err().contains("roll back"));
+    s.rollback().await.unwrap();
+    session_rows(s.as_ref(), "INSERT INTO t VALUES (4)").await.unwrap();
+    s.commit().await.unwrap();
+    assert_eq!(count(&db, "SELECT group_concat(n) FROM t").await, "2,4");
+
+    // An open session must not keep the pool from closing.
+    session_rows(s.as_ref(), "INSERT INTO t VALUES (5)").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), db.close()).await.expect("pool closed despite an open session");
+    s.close().await;
+    drop(s);
+    let db = Sqlite::open_file(path.to_str().unwrap()).await.unwrap();
+    assert_eq!(count(&db, "SELECT group_concat(n) FROM t").await, "2,4", "closing a session discards its work");
+    db.close().await;
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Runs only with DBCRAFT_PG_URL set.
+#[tokio::test]
+async fn postgres_session_survives_errors_and_cancels() {
+    let Ok(url) = std::env::var("DBCRAFT_PG_URL") else { return };
+    let db = postgres::Postgres::connect(url.parse().unwrap()).await.unwrap();
+    run_all(&db, "DROP TABLE IF EXISTS dbcraft_tx; CREATE TABLE dbcraft_tx (n int)").await.unwrap();
+    let s = db.session().await.unwrap();
+
+    session_rows(s.as_ref(), "INSERT INTO dbcraft_tx VALUES (1)").await.unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM dbcraft_tx").await, "0");
+    // An error would abort the whole transaction on Postgres; the savepoint keeps it alive.
+    assert!(session_rows(s.as_ref(), "SELECT 1/0").await.is_err());
+    // So does cancelling a half-read result, which is what re-running in the same tab does.
+    let mut cur = s.query("SELECT generate_series(1, 5000000)").await.unwrap();
+    cur.fetch(100).await.unwrap();
+    cur.canceller().cancel().await.unwrap();
+    drop(cur);
+    session_rows(s.as_ref(), "INSERT INTO dbcraft_tx VALUES (2)").await.unwrap();
+    s.commit().await.unwrap();
+    assert_eq!(count(&db, "SELECT string_agg(n::text, ',' ORDER BY n) FROM dbcraft_tx").await, "1,2");
+
+    session_rows(s.as_ref(), "DELETE FROM dbcraft_tx").await.unwrap();
+    s.rollback().await.unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM dbcraft_tx").await, "2");
+
+    session_rows(s.as_ref(), "INSERT INTO dbcraft_tx VALUES (3)").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), db.close()).await.expect("pool closed despite an open session");
+    s.close().await;
+    drop(s);
+    let db = postgres::Postgres::connect(url.parse().unwrap()).await.unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM dbcraft_tx").await, "2");
+    run_all(&db, "DROP TABLE dbcraft_tx").await.unwrap();
+}

@@ -2,16 +2,17 @@
 //! and the row stream, and hands rows over a bounded channel. The channel bound is the
 //! backpressure: the task stops reading from the socket until the UI asks for more rows.
 
+use std::ops::DerefMut;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use sqlx::pool::PoolConnection;
 use sqlx::{Column as _, ColumnIndex, Database, Decode, Either, Executor, Row as _, TypeInfo};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
-use super::{Cancel, Column, Cursor, Page, Result, Row};
+use super::{Cancel, Column, Cursor, Page, Result, Row, Session};
 
 enum Msg {
     Columns(Vec<Column>),
@@ -21,6 +22,7 @@ enum Msg {
 }
 
 /// How to stop a statement that is executing on the server.
+#[derive(Clone)]
 pub enum ServerCancel {
     /// Postgres: `pg_cancel_backend(pid)` over a fresh connection, so cancelling still works
     /// when every pooled connection is busy running the queries to stop.
@@ -41,6 +43,17 @@ pub struct NativeCursor {
 struct NativeCancel {
     task: AbortHandle,
     server: ServerCancel,
+    /// Set when aborting may leave a transaction in an unknown state.
+    broken: Option<Arc<AtomicBool>>,
+}
+
+/// Extra steps when the statement runs inside a user transaction.
+pub struct InTx {
+    /// Wrap the statement in a savepoint, so an error or cancel (which aborts the whole
+    /// transaction on Postgres) only undoes this statement.
+    pub savepoint: bool,
+    /// Set when the transaction can no longer be trusted; commit then refuses.
+    pub broken: Arc<AtomicBool>,
 }
 
 fn to_columns<C: sqlx::Column>(cols: &[C]) -> Vec<Column> {
@@ -66,54 +79,91 @@ where
 }
 
 #[allow(deprecated)] // fetch_many is the only API that interleaves rows with per-statement results
-pub fn spawn<DB>(
-    mut conn: PoolConnection<DB>,
+pub fn spawn<DB, C>(
+    mut conn: C,
     sql: String,
     rows_affected: fn(&DB::QueryResult) -> u64,
     server: ServerCancel,
+    tx_state: Option<InTx>,
 ) -> NativeCursor
 where
     DB: Database,
+    C: DerefMut<Target = DB::Connection> + Send + 'static,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
     for<'r> &'r str: Decode<'r, DB>,
     usize: ColumnIndex<DB::Row>,
 {
     let (tx, rx) = mpsc::channel(512);
+    let savepoint = tx_state.as_ref().is_some_and(|t| t.savepoint);
+    let broken = tx_state.map(|t| t.broken);
+    let mark_broken = {
+        let broken = broken.clone();
+        move || {
+            if let Some(b) = &broken {
+                b.store(true, Ordering::SeqCst);
+            }
+        }
+    };
     let task = tokio::spawn(async move {
+        if savepoint {
+            if let Err(e) = (&mut *conn).execute("SAVEPOINT dbcraft_stmt").await {
+                mark_broken();
+                let _ = tx.send(Msg::Err(e.to_string())).await;
+                return;
+            }
+        }
         let mut affected = 0;
         let mut sent_columns = false;
         let mut first_set_done = false;
+        let mut failed = None;
+        let mut gone = false;
         {
-            let mut stream = conn.fetch_many(sql.as_str());
+            let mut stream = (&mut *conn).fetch_many(sql.as_str());
             while let Some(item) = stream.next().await {
                 match item {
                     Err(e) => {
-                        let _ = tx.send(Msg::Err(e.to_string())).await;
-                        return;
+                        failed = Some(e.to_string());
+                        break;
                     }
                     Ok(Either::Left(result)) => {
                         affected += rows_affected(&result);
                         first_set_done |= sent_columns;
                     }
                     // shortcut: a multi-statement script shows only its first result set.
-                    Ok(Either::Right(_)) if first_set_done => {}
+                    Ok(Either::Right(_)) if first_set_done || gone => {}
                     Ok(Either::Right(row)) => {
                         if !sent_columns {
                             sent_columns = true;
-                            if tx.send(Msg::Columns(to_columns(row.columns()))).await.is_err() {
-                                return;
-                            }
+                            gone = tx.send(Msg::Columns(to_columns(row.columns()))).await.is_err();
                         }
-                        if tx.send(Msg::Row(decode_row(&row))).await.is_err() {
-                            return; // cursor dropped
+                        gone = gone || tx.send(Msg::Row(decode_row(&row))).await.is_err();
+                        // Cursor dropped. Outside a savepoint just stop; inside one, finish the
+                        // statement (it is being cancelled) so the savepoint can be closed.
+                        if gone && !savepoint {
+                            return;
                         }
                     }
                 }
             }
         }
+        if savepoint {
+            let undo = if failed.is_some() || gone {
+                "ROLLBACK TO SAVEPOINT dbcraft_stmt; RELEASE SAVEPOINT dbcraft_stmt"
+            } else {
+                "RELEASE SAVEPOINT dbcraft_stmt"
+            };
+            if let Err(e) = (&mut *conn).execute(undo).await {
+                mark_broken();
+                failed.get_or_insert(e.to_string());
+            }
+        }
+        if let Some(e) = failed {
+            let _ = tx.send(Msg::Err(e)).await;
+            return;
+        }
         if !sent_columns {
             // An empty SELECT still has a header; describe fails harmlessly for scripts/DML.
-            if let Ok(d) = conn.describe(sql.as_str()).await {
+            if let Ok(d) = (&mut *conn).describe(sql.as_str()).await {
                 let _ = tx.send(Msg::Columns(to_columns(d.columns()))).await;
             }
         }
@@ -124,7 +174,84 @@ where
         columns: Vec::new(),
         done: false,
         rows_affected: 0,
-        cancel: Arc::new(NativeCancel { task: task.abort_handle(), server }),
+        cancel: Arc::new(NativeCancel { task: task.abort_handle(), server, broken }),
+    }
+}
+
+/// A transaction on its own connection (never a pooled one, so closing the pool never waits
+/// on it). It starts with BEGIN; commit and rollback start the next transaction at once.
+pub struct NativeSession<DB: Database> {
+    conn: Arc<tokio::sync::Mutex<DB::Connection>>,
+    rows_affected: fn(&DB::QueryResult) -> u64,
+    server: ServerCancel,
+    savepoints: bool,
+    broken: Arc<AtomicBool>,
+}
+
+impl<DB> NativeSession<DB>
+where
+    DB: Database,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    for<'r> &'r str: Decode<'r, DB>,
+    usize: ColumnIndex<DB::Row>,
+{
+    pub async fn begin(
+        mut conn: DB::Connection,
+        rows_affected: fn(&DB::QueryResult) -> u64,
+        server: ServerCancel,
+        savepoints: bool,
+    ) -> Result<Self> {
+        conn.execute("BEGIN").await.map_err(|e| e.to_string())?;
+        Ok(Self { conn: Arc::new(tokio::sync::Mutex::new(conn)), rows_affected, server, savepoints, broken: Default::default() })
+    }
+
+    /// Run `sql` (COMMIT or ROLLBACK) and open the next transaction.
+    async fn finish(&self, sql: &str) -> Result<()> {
+        let mut conn = self.conn.lock().await;
+        let c = &mut *conn;
+        if sql == "COMMIT" {
+            // On Postgres COMMIT of an aborted transaction "succeeds" by rolling back; refuse instead.
+            if self.broken.load(Ordering::SeqCst) || c.execute("SELECT 1").await.is_err() {
+                self.broken.store(true, Ordering::SeqCst);
+                return Err("the transaction was interrupted and cannot be committed; roll back".into());
+            }
+        }
+        c.execute(sql).await.map_err(|e| e.to_string())?;
+        self.broken.store(false, Ordering::SeqCst);
+        c.execute("BEGIN").await.map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl<DB> Session for NativeSession<DB>
+where
+    DB: Database,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    for<'r> &'r str: Decode<'r, DB>,
+    usize: ColumnIndex<DB::Row>,
+{
+    async fn query(&self, sql: &str) -> Result<Box<dyn Cursor>> {
+        // Waits for the previous statement of this session to finish (or be cancelled).
+        let conn = self.conn.clone().lock_owned().await;
+        let tx_state = InTx { savepoint: self.savepoints, broken: self.broken.clone() };
+        Ok(Box::new(spawn::<DB, _>(conn, sql.to_owned(), self.rows_affected, self.server.clone(), Some(tx_state))))
+    }
+
+    async fn commit(&self) -> Result<()> {
+        self.finish("COMMIT").await
+    }
+
+    async fn rollback(&self) -> Result<()> {
+        self.finish("ROLLBACK").await
+    }
+
+    async fn close(&self) {
+        // Closing the connection discards the transaction; ROLLBACK first is only politeness.
+        // If a statement still holds the connection, dropping it later closes the socket.
+        if let Ok(mut c) = tokio::time::timeout(std::time::Duration::from_secs(2), self.conn.lock()).await {
+            let _ = c.execute("ROLLBACK").await;
+        }
     }
 }
 
@@ -181,7 +308,12 @@ impl Cancel for NativeCancel {
                     return Err("cancel failed: server did not accept the request".into());
                 }
             }
-            ServerCancel::None => self.task.abort(),
+            ServerCancel::None => {
+                self.task.abort();
+                if let Some(b) = &self.broken {
+                    b.store(true, Ordering::SeqCst);
+                }
+            }
         }
         Ok(())
     }

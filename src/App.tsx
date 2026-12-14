@@ -35,7 +35,16 @@ export default function App() {
     setTabs(rest);
     if (!rest.some((t) => t.key === active)) setActive(rest[rest.length - 1]?.key ?? "");
   };
-  const closeTab = (key: string) => keep(tabs.filter((t) => t.key !== key));
+  // Uncommitted statements per SQL tab in manual-commit mode.
+  const [uncommitted, setUncommitted] = useState<Record<string, number>>({});
+  /** Closing tabs rolls back their transactions; ask first when there is uncommitted work. */
+  const discardOk = (closing: Tab[]) => {
+    const n = closing.reduce((sum, t) => sum + (uncommitted[t.key] ?? 0), 0);
+    return n === 0 || confirm(`${n} uncommitted statement(s) will be rolled back. Continue?`);
+  };
+  const closeTab = (key: string) => {
+    if (discardOk(tabs.filter((t) => t.key === key))) keep(tabs.filter((t) => t.key !== key));
+  };
 
   const open = {
     sql: (c: ConnConfig) => addTab({ key: `sql-${++counter}`, title: `SQL ${counter}`, kind: "sql", connId: c.id }),
@@ -60,6 +69,7 @@ export default function App() {
   }, []);
 
   const remove = async (c: ConnConfig) => {
+    if (!discardOk(tabs.filter((t) => t.connId === c.id))) return;
     if (!confirm(`Delete connection "${c.name}"? Its saved password is removed from the Keychain.`)) return;
     try {
       await api.deleteConnection(c.id);
@@ -70,7 +80,8 @@ export default function App() {
     }
   };
 
-  const disconnect = (c: ConnConfig) => {
+  const disconnect = (c: ConnConfig, asked = false) => {
+    if (!asked && !discardOk(tabs.filter((t) => t.connId === c.id))) return;
     // Close its tabs first so their open cursors are released before the pool closes.
     keep(tabs.filter((t) => t.connId !== c.id));
     api.disconnect(c.id).catch((e) => setError(String(e)));
@@ -148,7 +159,7 @@ export default function App() {
           if (!c) return null;
           return (
             <section key={t.key} className="tab-body" hidden={t.key !== active}>
-              {t.kind === "sql" ? <SqlTab conn={c} active={t.key === active} /> : <TableTab conn={c} schema={t.schema} table={t.table} />}
+              {t.kind === "sql" ? <SqlTab conn={c} active={t.key === active} onPending={(n) => setUncommitted((u) => ({ ...u, [t.key]: n }))} /> : <TableTab conn={c} schema={t.schema} table={t.table} />}
             </section>
           );
         })}
@@ -170,8 +181,8 @@ export default function App() {
           onSaved={(c, reconnect) => {
             setConns(conns.map((x) => (x.id === c.id ? c : x)));
             setEditing(undefined);
-            if (reconnect) {
-              disconnect(c);
+            if (reconnect && discardOk(tabs.filter((t) => t.connId === c.id))) {
+              disconnect(c, true);
               setTreeKey((k) => k + 1);
             }
           }}

@@ -55,3 +55,12 @@ export function statementAt(sql: string, pos: number): Span | null {
   }
   return best ?? spans[0] ?? null;
 }
+
+/** The first statement that starts or ends a transaction itself (BEGIN, COMMIT, ROLLBACK, END…), if any. */
+export function transactionControl(sql: string): string | null {
+  for (const { text } of splitStatements(sql)) {
+    const body = text.replace(/^(\s+|--[^\n]*(\n|$)|\/\*[\s\S]*?\*\/)*/, "");
+    if (/^(begin|commit|end|abort|start\s+transaction|rollback(?!\s+(work\s+|transaction\s+)?to\b))\b/i.test(body)) return body.split(/[\s;]/)[0].toUpperCase();
+  }
+  return null;
+}

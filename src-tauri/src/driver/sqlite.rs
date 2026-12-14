@@ -1,11 +1,15 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
+use sqlx::ConnectOptions;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 
 use super::native::{self, ServerCancel};
-use super::{ColumnInfo, Cursor, Driver, Result};
+use super::{ColumnInfo, Cursor, Driver, Result, Session};
 
 pub struct Sqlite {
     pool: SqlitePool,
+    opts: SqliteConnectOptions,
 }
 
 impl Sqlite {
@@ -16,10 +20,10 @@ impl Sqlite {
             .max_connections(max_connections)
             .idle_timeout(None)
             .max_lifetime(None)
-            .connect_with(opts)
+            .connect_with(opts.clone())
             .await
             .map_err(|e| e.to_string())?;
-        Ok(Self { pool })
+        Ok(Self { pool, opts })
     }
 
     pub async fn open_file(path: &str) -> Result<Self> {
@@ -66,7 +70,14 @@ impl Driver for Sqlite {
 
     async fn query(&self, sql: &str) -> Result<Box<dyn Cursor>> {
         let conn = self.pool.acquire().await.map_err(err)?;
-        Ok(Box::new(native::spawn(conn, sql.to_owned(), |r| r.rows_affected(), ServerCancel::None)))
+        Ok(Box::new(native::spawn::<sqlx::Sqlite, _>(conn, sql.to_owned(), |r| r.rows_affected(), ServerCancel::None, None)))
+    }
+
+    /// A file database only: `:memory:` would give the session its own empty database.
+    async fn session(&self) -> Result<Arc<dyn Session>> {
+        let conn = self.opts.connect().await.map_err(err)?;
+        // SQLite keeps the transaction when a statement fails, so no savepoints are needed.
+        Ok(Arc::new(native::NativeSession::<sqlx::Sqlite>::begin(conn, |r| r.rows_affected(), ServerCancel::None, false).await?))
     }
 
     async fn close(&self) {
