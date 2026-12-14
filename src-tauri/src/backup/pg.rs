@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use futures_util::TryStreamExt;
+use sqlx::Row;
 use sqlx::postgres::{PgConnectOptions, PgConnection};
-use sqlx::{Connection, Row};
 
 use super::{Content, Header, Job, Output, Selection, Summary, quote_ident, topo};
 use crate::driver::Result;
@@ -34,10 +34,10 @@ struct Rel {
 }
 
 pub async fn dump(opts: &PgConnectOptions, sel: &Selection, out: &mut Output, job: &Job) -> Result<Summary> {
-    let mut c = PgConnection::connect_with(opts).await.map_err(err)?;
+    let mut c = super::pg_connect(opts, job).await?;
     let r = dump_on(&mut c, sel, out, job).await;
-    let _ = c.close().await;
-    r
+    super::pg_close(c, job).await;
+    job.outcome(r)
 }
 
 /// Run a one-column query whose only parameter is `$1` (schema names or relation oids).
@@ -78,6 +78,9 @@ async fn dump_on(c: &mut PgConnection, sel: &Selection, out: &mut Output, job: &
          SET standard_conforming_strings = on;\n\
          SET check_function_bodies = false;\n\
          SET client_min_messages = warning;\n\
+         SET statement_timeout = 0;\n\
+         SET idle_in_transaction_session_timeout = 0;\n\
+         SET lock_timeout = 0;\n\
          SELECT pg_catalog.set_config('search_path', '', false);\n\n"
     ))?;
 

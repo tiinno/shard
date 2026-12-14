@@ -4,7 +4,11 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use sqlx::Connection;
+use sqlx::postgres::{PgConnectOptions, PgConnection};
 
 use serde::{Deserialize, Serialize};
 
@@ -74,11 +78,31 @@ pub struct Job {
     pub cancelled: AtomicBool,
     report: Box<dyn Fn(Progress) + Send + Sync>,
     last: AtomicU64,
+    /// The Postgres backend doing the work, so cancel can interrupt a running statement.
+    server: Mutex<Option<(PgConnectOptions, i32)>>,
 }
 
 impl Job {
     pub fn new(report: impl Fn(Progress) + Send + Sync + 'static) -> Self {
-        Self { cancelled: AtomicBool::new(false), report: Box::new(report), last: AtomicU64::new(u64::MAX) }
+        Self { cancelled: AtomicBool::new(false), report: Box::new(report), last: AtomicU64::new(u64::MAX), server: Mutex::new(None) }
+    }
+
+    /// Stop at the next check, and interrupt a running Postgres statement (a lock wait,
+    /// a long COPY or CREATE INDEX) with pg_cancel_backend.
+    pub async fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        let server = self.server.lock().unwrap().clone();
+        if let Some((opts, pid)) = server {
+            if let Ok(mut c) = PgConnection::connect_with(&opts).await {
+                let _ = sqlx::query("SELECT pg_cancel_backend($1)").bind(pid).execute(&mut c).await;
+                let _ = c.close().await;
+            }
+        }
+    }
+
+    /// An error caused by cancel reads "cancelled", whatever the server said.
+    pub fn outcome<T>(&self, r: Result<T>) -> Result<T> {
+        r.map_err(|e| if self.cancelled.load(Ordering::Relaxed) { "cancelled".into() } else { e })
     }
 
     pub fn check(&self) -> Result<()> {
@@ -100,6 +124,27 @@ impl Job {
 pub struct Summary {
     pub warnings: Vec<String>,
     pub bytes: u64,
+}
+
+/// A connection of the job's own, with server-side timeouts off (managed Postgres often
+/// sets them per role, and they would kill a long COPY), registered for cancel.
+pub async fn pg_connect(opts: &PgConnectOptions, job: &Job) -> Result<PgConnection> {
+    let mut c = PgConnection::connect_with(opts).await.map_err(|e| e.to_string())?;
+    let pid: i32 = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM (SELECT set_config('statement_timeout', '0', false),
+                set_config('idle_in_transaction_session_timeout', '0', false), set_config('lock_timeout', '0', false)) s",
+    )
+    .fetch_one(&mut c)
+    .await
+    .map_err(|e| e.to_string())?;
+    *job.server.lock().unwrap() = Some((opts.clone(), pid));
+    Ok(c)
+}
+
+/// Close a connection from `pg_connect`; its pid may serve someone else afterwards.
+pub async fn pg_close(c: PgConnection, job: &Job) {
+    job.server.lock().unwrap().take();
+    let _ = c.close().await;
 }
 
 pub fn quote_ident(s: &str) -> String {

@@ -349,10 +349,12 @@ async fn restore(app: State<'_, App>, id: String, path: String, mode: Mode, add:
 }
 
 #[tauri::command]
-fn cancel_job(app: State<'_, App>, job: u64) {
-    if let Some(j) = app.jobs.lock().unwrap().get(&job) {
-        j.cancelled.store(true, Ordering::Relaxed);
+async fn cancel_job(app: State<'_, App>, job: u64) -> Result<()> {
+    let j = app.jobs.lock().unwrap().get(&job).cloned();
+    if let Some(j) = j {
+        j.cancel().await;
     }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

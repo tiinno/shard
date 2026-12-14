@@ -57,6 +57,16 @@ async fn dump_on(c: &mut SqliteConnection, sel: &Selection, out: &mut Output, jo
         for (_, _, _, sql) in objects.iter().filter(|(k, ..)| k == "table") {
             out.put(&format!("{sql};\n"))?;
         }
+        // Apps keep their migration version here; without it they would migrate again.
+        let (user_version, app_id): (i64, i64) =
+            sqlx::query_as("SELECT (SELECT user_version FROM pragma_user_version), (SELECT application_id FROM pragma_application_id)")
+                .fetch_one(&mut *c)
+                .await
+                .map_err(err)?;
+        out.put(&format!("PRAGMA user_version = {user_version};\n"))?;
+        if app_id != 0 {
+            out.put(&format!("PRAGMA application_id = {app_id};\n"))?;
+        }
     }
     if sel.content != Content::SchemaOnly {
         out.put("\n-- Data\n")?;

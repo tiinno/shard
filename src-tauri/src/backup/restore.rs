@@ -36,6 +36,11 @@ pub fn read_header(file: &Path) -> Result<Option<Header>> {
 
 /// Replace throws away what is there, so only a complete dump with the schema may do it.
 fn check_header(file: &Path, dialect: &str, mode: &Mode) -> Result<Option<Header>> {
+    let mut magic = [0u8; 5];
+    let n = std::io::Read::read(&mut std::fs::File::open(file).map_err(|e| e.to_string())?, &mut magic).map_err(|e| e.to_string())?;
+    if &magic[..n] == b"PGDMP" {
+        return Err("this is a pg_dump custom-format archive; db-craft restores plain SQL. Convert it first: pg_restore -f out.sql <file>".into());
+    }
     let header = read_header(file)?;
     if let Some(h) = &header {
         if h.dialect != dialect {
@@ -116,7 +121,7 @@ pub async fn postgres(opts: &PgConnectOptions, file: &Path, mode: &Mode, job: &J
             if name.is_empty() {
                 return Err("enter a name for the new database".into());
             }
-            let mut admin = PgConnection::connect_with(opts).await.map_err(err)?;
+            let mut admin = super::pg_connect(opts, job).await?;
             sqlx::query(&format!("CREATE DATABASE {}", quote_ident(name))).execute(&mut admin).await.map_err(err)?;
             let r = run_pg(&opts.clone().database(name), file, Vec::new(), job).await;
             if r.is_err() {
@@ -132,17 +137,71 @@ pub async fn postgres(opts: &PgConnectOptions, file: &Path, mode: &Mode, job: &J
 }
 
 async fn run_pg(opts: &PgConnectOptions, file: &Path, drop_schemas: Vec<String>, job: &Job) -> Result<Summary> {
-    let mut c = PgConnection::connect_with(opts).await.map_err(err)?;
+    let mut c = super::pg_connect(opts, job).await?;
     let r = run_pg_on(&mut c, file, drop_schemas, job).await;
     // On error the transaction is still open; closing the connection rolls it back.
-    let _ = c.close().await;
-    r
+    super::pg_close(c, job).await;
+    job.outcome(r)
 }
+
+/// What `DROP SCHEMA ... CASCADE` would take that the backup cannot bring back: objects in
+/// other schemas built on these, and owners, grants and policies inside them.
+const REPLACE_LOSSES: &str = "
+    WITH s AS (SELECT oid FROM pg_namespace WHERE nspname = ANY($1)),
+    targets AS (
+        SELECT 'pg_class'::regclass::oid AS cls, oid FROM pg_class WHERE relnamespace IN (SELECT oid FROM s)
+        UNION ALL SELECT 'pg_type'::regclass::oid, oid FROM pg_type WHERE typnamespace IN (SELECT oid FROM s)
+        UNION ALL SELECT 'pg_proc'::regclass::oid, oid FROM pg_proc WHERE pronamespace IN (SELECT oid FROM s)
+        UNION ALL SELECT 'pg_namespace'::regclass::oid, oid FROM s)
+    (SELECT DISTINCT CASE WHEN d.classid = 'pg_rewrite'::regclass  -- a view, not its internal rule
+                 THEN pg_describe_object('pg_class'::regclass, (SELECT ev_class FROM pg_rewrite WHERE oid = d.objid), 0)
+                 ELSE pg_describe_object(d.classid, d.objid, 0) END || ' (outside the backup)'
+     FROM pg_depend d JOIN targets t ON t.cls = d.refclassid AND t.oid = d.refobjid,
+          LATERAL (SELECT CASE d.classid
+            WHEN 'pg_class'::regclass THEN (SELECT relnamespace FROM pg_class WHERE oid = d.objid)
+            WHEN 'pg_type'::regclass THEN (SELECT typnamespace FROM pg_type WHERE oid = d.objid)
+            WHEN 'pg_proc'::regclass THEN (SELECT pronamespace FROM pg_proc WHERE oid = d.objid)
+            WHEN 'pg_constraint'::regclass THEN (SELECT connamespace FROM pg_constraint WHERE oid = d.objid)
+            WHEN 'pg_attrdef'::regclass THEN (SELECT c.relnamespace FROM pg_attrdef a JOIN pg_class c ON c.oid = a.adrelid WHERE a.oid = d.objid)
+            WHEN 'pg_rewrite'::regclass THEN (SELECT c.relnamespace FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class WHERE r.oid = d.objid)
+            WHEN 'pg_trigger'::regclass THEN (SELECT c.relnamespace FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid WHERE g.oid = d.objid)
+            WHEN 'pg_policy'::regclass THEN (SELECT c.relnamespace FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE p.oid = d.objid)
+            WHEN 'pg_statistic_ext'::regclass THEN (SELECT stxnamespace FROM pg_statistic_ext WHERE oid = d.objid)
+            WHEN 'pg_operator'::regclass THEN (SELECT oprnamespace FROM pg_operator WHERE oid = d.objid)
+            WHEN 'pg_collation'::regclass THEN (SELECT collnamespace FROM pg_collation WHERE oid = d.objid)
+          END AS nsp) o
+     -- An unknown kind (NULL schema) counts as outside: better to refuse than to lose it.
+     WHERE d.deptype IN ('n','a') AND d.classid <> 'pg_extension'::regclass
+       AND (o.nsp IS NULL OR o.nsp NOT IN (SELECT oid FROM s))
+     LIMIT 5)
+    UNION ALL
+    (SELECT format('%I.%I is owned by %s', c.relnamespace::regnamespace, c.relname, pg_get_userbyid(c.relowner))
+     FROM pg_class c WHERE c.relnamespace IN (SELECT oid FROM s) AND c.relkind IN ('r','p','v','m','S','f')
+       AND pg_get_userbyid(c.relowner) <> current_user LIMIT 5)
+    UNION ALL
+    (SELECT format('grants on %I.%I', c.relnamespace::regnamespace, c.relname) FROM pg_class c
+     WHERE c.relnamespace IN (SELECT oid FROM s)
+       AND (EXISTS (SELECT 1 FROM aclexplode(c.relacl) a WHERE a.grantee <> c.relowner)
+            OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attacl IS NOT NULL)) LIMIT 5)
+    UNION ALL
+    (SELECT format('policy %I on %I.%I', p.polname, c.relnamespace::regnamespace, c.relname) FROM pg_policy p
+     JOIN pg_class c ON c.oid = p.polrelid WHERE c.relnamespace IN (SELECT oid FROM s) LIMIT 5)";
 
 async fn run_pg_on(c: &mut PgConnection, file: &Path, drop_schemas: Vec<String>, job: &Job) -> Result<Summary> {
     let (mut split, size) = open(file, false)?;
     let mut skipped = Skipped::default();
     sqlx::query("BEGIN").execute(&mut *c).await.map_err(err)?;
+    if !drop_schemas.is_empty() {
+        let losses: Vec<String> = sqlx::query_scalar(REPLACE_LOSSES).bind(&drop_schemas).fetch_all(&mut *c).await.map_err(err)?;
+        if !losses.is_empty() {
+            return Err(format!(
+                "Replace would lose things this backup does not contain:\n  {}\nRestore into a new database instead. Nothing was changed.",
+                losses.join("\n  ")
+            ));
+        }
+        // Another session holding these tables would otherwise make the drop wait forever.
+        exec(c, "SET LOCAL lock_timeout = '10s'").await.map_err(err)?;
+    }
     for s in &drop_schemas {
         // The schema's owner, grants and comment are not in the dump; put them back after the drop.
         let props: Vec<String> = sqlx::query_scalar(
@@ -160,7 +219,10 @@ async fn run_pg_on(c: &mut PgConnection, file: &Path, drop_schemas: Vec<String>,
         .await
         .map_err(err)?;
         let q = quote_ident(s);
-        exec(c, &format!("DROP SCHEMA IF EXISTS {q} CASCADE")).await.map_err(err)?;
+        exec(c, &format!("DROP SCHEMA IF EXISTS {q} CASCADE")).await.map_err(|e| match e.as_database_error().and_then(|d| d.code()) {
+            Some(code) if code == "55P03" => format!("schema {s} is in use by another session (it holds a lock); close it and try again"),
+            _ => e.to_string(),
+        })?;
         exec(c, &format!("CREATE SCHEMA {q}")).await.map_err(err)?;
         for p in props {
             // Best effort: changing the owner needs membership in the owning role.
@@ -171,6 +233,9 @@ async fn run_pg_on(c: &mut PgConnection, file: &Path, drop_schemas: Vec<String>,
             }
             exec(c, "RELEASE dbcraft_prop").await.map_err(err)?;
         }
+    }
+    if !drop_schemas.is_empty() {
+        exec(c, "SET LOCAL lock_timeout = 0").await.map_err(err)?;
     }
     while let Some(stmt) = split.next()? {
         job.check()?;
