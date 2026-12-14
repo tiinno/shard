@@ -105,7 +105,7 @@ export default function App() {
           </button>
         </div>
         <div className="explorer-filter">
-          <input aria-label="Filter tables" placeholder="Filter tables…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <input aria-label="Filter tables" placeholder="Filter tables…" title="Searches every schema of expanded connections" value={filter} onChange={(e) => setFilter(e.target.value)} />
         </div>
         {error && (
           <pre className="error small" onClick={() => setError("")} title="Click to dismiss">

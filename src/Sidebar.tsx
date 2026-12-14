@@ -1,12 +1,12 @@
-import { createContext, ReactNode, useContext, useState } from "react";
+import { createContext, ReactNode, useContext, useEffect, useState } from "react";
 import { api, ConnConfig, Env, Target } from "./api";
 import { EnvTag } from "./env";
 import { Modal } from "./Modal";
 
 type Open = { sql: (c: ConnConfig) => void; table: (c: ConnConfig, schema: string, table: string) => void };
 
-/** A tree item whose children load on first expand; `refresh` reloads them. */
-function Node(props: { label: ReactNode; title?: string; load?: () => Promise<ReactNode[]>; onOpen?: () => void; actions?: ReactNode; refreshable?: boolean }) {
+/** A tree item whose children load on first expand; `refresh` reloads them. `expand` shows them without toggling. */
+function Node(props: { label: ReactNode; title?: string; load?: () => Promise<ReactNode[]>; onOpen?: () => void; actions?: ReactNode; refreshable?: boolean; expand?: boolean }) {
   const [open, setOpen] = useState(false);
   const [kids, setKids] = useState<ReactNode[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -25,6 +25,11 @@ function Node(props: { label: ReactNode; title?: string; load?: () => Promise<Re
       setBusy(false);
     }
   };
+  useEffect(() => {
+    if (props.expand && kids === null && !busy) fetch();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.expand]);
+  const shown = open || !!props.expand;
   const toggle = async () => {
     if (!props.load) return;
     if (!open && kids === null && !(await fetch())) return;
@@ -32,11 +37,11 @@ function Node(props: { label: ReactNode; title?: string; load?: () => Promise<Re
   };
 
   return (
-    <li role="treeitem" aria-expanded={props.load ? open : undefined}>
+    <li role="treeitem" aria-expanded={props.load ? shown : undefined}>
       <div className="node">
         {props.load ? (
-          <button className="caret" aria-label={open ? "Collapse" : "Expand"} onClick={toggle}>
-            {busy ? "…" : open ? "▾" : "▸"}
+          <button className="caret" aria-label={shown ? "Collapse" : "Expand"} onClick={toggle}>
+            {busy ? "…" : shown ? "▾" : "▸"}
           </button>
         ) : (
           <span className="caret" />
@@ -45,7 +50,7 @@ function Node(props: { label: ReactNode; title?: string; load?: () => Promise<Re
           {props.label}
         </button>
         <span className="node-actions">
-          {props.refreshable && open && (
+          {props.refreshable && shown && (
             <button className="icon" aria-label="Refresh" title="Refresh" onClick={fetch}>
               ⟳
             </button>
@@ -54,18 +59,69 @@ function Node(props: { label: ReactNode; title?: string; load?: () => Promise<Re
         </span>
       </div>
       {error && <div className="error small">{error}</div>}
-      {open && kids && <ul role="group">{kids}</ul>}
+      {shown && kids && <ul role="group">{kids}</ul>}
     </li>
   );
 }
 
 const Filter = createContext("");
 
+const useFilter = () => useContext(Filter).trim().toLowerCase();
+
 /** A table row that hides itself when it doesn't match the explorer filter. */
 function TableNode(props: Parameters<typeof Node>[0] & { name: string }) {
-  const filter = useContext(Filter).trim().toLowerCase();
+  const filter = useFilter();
   if (filter && !props.name.toLowerCase().includes(filter)) return null;
   return <Node {...props} />;
+}
+
+/**
+ * While the filter is set, a schema of an expanded connection fetches its table list,
+ * opens itself when a table matches and hides itself when none does. Collapsed
+ * connections are left alone, so filtering never opens a database connection.
+ */
+function SchemaNode({ conn, schema, open }: { conn: ConnConfig; schema: string; open: Open }) {
+  const filter = useFilter();
+  const [names, setNames] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (filter && names === null) api.tables(conn.id, schema).then(setNames, () => setNames([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filter]);
+  const matches = !!names?.some((t) => t.toLowerCase().includes(filter));
+  if (filter && names && !matches) return null;
+  return (
+    <Node
+      refreshable
+      label={schema}
+      expand={!!filter && matches}
+      load={async () => {
+        const tables = await api.tables(conn.id, schema);
+        setNames(tables);
+        return tables.map((t) => (
+          <TableNode
+            key={t}
+            name={t}
+            label={t}
+            title="Open data (double-click for columns)"
+            onOpen={() => open.table(conn, schema, t)}
+            load={async () =>
+              (await api.columns(conn.id, schema, t)).map((col) => (
+                <Node
+                  key={col.name}
+                  label={
+                    <>
+                      {col.primary_key && <span className="pk">key </span>}
+                      {col.name} <span className="muted">{col.data_type || "any"}{col.nullable ? "" : " not null"}</span>
+                    </>
+                  }
+                />
+              ))
+            }
+          />
+        ));
+      }}
+    />
+  );
 }
 
 export function ConnectionTree(props: { conns: ConnConfig[]; filter: string; open: Open; onDelete: (c: ConnConfig) => void; onEdit: (c: ConnConfig) => void; onDisconnect: (c: ConnConfig) => void }) {
@@ -99,39 +155,7 @@ export function ConnectionTree(props: { conns: ConnConfig[]; filter: string; ope
               </button>
             </>
           }
-          load={async () =>
-            (await api.schemas(c.id)).map((s) => (
-              <Node
-                key={s}
-                refreshable
-                label={s}
-                load={async () =>
-                  (await api.tables(c.id, s)).map((t) => (
-                    <TableNode
-                      key={t}
-                      name={t}
-                      label={t}
-                      title="Open data (double-click for columns)"
-                      onOpen={() => open.table(c, s, t)}
-                      load={async () =>
-                        (await api.columns(c.id, s, t)).map((col) => (
-                          <Node
-                            key={col.name}
-                            label={
-                              <>
-                                {col.primary_key && <span className="pk">key </span>}
-                                {col.name} <span className="muted">{col.data_type || "any"}{col.nullable ? "" : " not null"}</span>
-                              </>
-                            }
-                          />
-                        ))
-                      }
-                    />
-                  ))
-                }
-              />
-            ))
-          }
+          load={async () => (await api.schemas(c.id)).map((s) => <SchemaNode key={s} conn={c} schema={s} open={open} />)}
         />
       ))}
     </ul>
