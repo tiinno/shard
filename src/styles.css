@@ -18,6 +18,11 @@ button.primary:hover:not(:disabled) { background: #6aa0ff; }
 button.danger { color: #ffb3b6; border-color: #5a2a30; background: #2a161a; }
 button.danger-solid { background: var(--prod); border-color: var(--prod); color: #1a0a0b; font-weight: 600; }
 button.icon { border: none; background: none; padding: 0 5px; color: var(--muted); font-size: 11px; }
+.node-actions button.icon { min-width: 26px; height: 22px; font-size: 12px; }
+.menu { position: fixed; z-index: 50; min-width: 180px; padding: 4px; display: flex; flex-direction: column; background: var(--raised); border: 1px solid var(--line-2); border-radius: 8px; box-shadow: 0 8px 24px #0008; }
+.menu button { border: none; background: none; text-align: left; padding: 6px 10px; border-radius: 5px; }
+.menu button:hover, .menu button:focus-visible { background: var(--accent-bg); outline: none; }
+.menu button.danger { color: #ffb3b6; }
 button.icon:hover:not(:disabled) { background: var(--raised); color: var(--text); }
 button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-bg); }
 kbd { font: 11px var(--mono); color: inherit; opacity: .7; margin-left: 4px; }

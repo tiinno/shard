@@ -6,7 +6,7 @@ import { Modal } from "./Modal";
 type Open = { sql: (c: ConnConfig) => void; table: (c: ConnConfig, schema: string, table: string) => void };
 
 /** A tree item whose children load on first expand; `refresh` reloads them. `expand` shows them without toggling. */
-function Node(props: { label: ReactNode; title?: string; load?: () => Promise<ReactNode[]>; onOpen?: () => void; actions?: ReactNode; refreshable?: boolean; expand?: boolean }) {
+function Node(props: { label: ReactNode; title?: string; load?: () => Promise<ReactNode[]>; onOpen?: () => void; actions?: ReactNode; refreshable?: boolean; expand?: boolean; onMenu?: (x: number, y: number) => void }) {
   const [open, setOpen] = useState(false);
   const [kids, setKids] = useState<ReactNode[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -38,7 +38,7 @@ function Node(props: { label: ReactNode; title?: string; load?: () => Promise<Re
 
   return (
     <li role="treeitem" aria-expanded={props.load ? shown : undefined}>
-      <div className="node">
+      <div className="node" onContextMenu={props.onMenu && ((e) => (e.preventDefault(), props.onMenu!(e.clientX, e.clientY)))}>
         {props.load ? (
           <button className="caret" aria-label={shown ? "Collapse" : "Expand"} onClick={toggle}>
             {busy ? "…" : shown ? "▾" : "▸"}
@@ -137,8 +137,23 @@ export function ConnectionTree(props: {
   onRestore: ConnAction;
 }) {
   const { open } = props;
+  const [menu, setMenu] = useState<{ conn: ConnConfig; x: number; y: number } | null>(null);
   return (
     <Filter.Provider value={props.filter}>
+    {menu && (
+      <ConnMenu
+        x={menu.x}
+        y={menu.y}
+        onClose={() => setMenu(null)}
+        items={[
+          ["Back up…", () => props.onBackup(menu.conn)],
+          ["Restore…", () => props.onRestore(menu.conn)],
+          ["Edit connection…", () => props.onEdit(menu.conn)],
+          ["Disconnect", () => props.onDisconnect(menu.conn)],
+          ["Delete connection…", () => props.onDelete(menu.conn), true],
+        ]}
+      />
+    )}
     <ul className="tree" role="tree" aria-label="Connections">
       {props.conns.map((c) => (
         <Node
@@ -150,25 +165,23 @@ export function ConnectionTree(props: {
               <b>{c.name}</b> <span className="muted">{c.kind}</span>
             </>
           }
+          onMenu={(x, y) => setMenu({ conn: c, x, y })}
           actions={
             <>
               <button className="icon" title="New SQL editor (⌘T)" aria-label={`New SQL editor for ${c.name}`} onClick={() => open.sql(c)}>
                 SQL
               </button>
-              <button className="icon" title="Back up to a .sql file" aria-label={`Back up ${c.name}`} onClick={() => props.onBackup(c)}>
-                ⤓
-              </button>
-              <button className="icon" title="Restore from a .sql file" aria-label={`Restore into ${c.name}`} onClick={() => props.onRestore(c)}>
-                ⤒
-              </button>
-              <button className="icon" title="Disconnect" aria-label={`Disconnect ${c.name}`} onClick={() => props.onDisconnect(c)}>
-                ⏏
-              </button>
-              <button className="icon" title="Edit connection" aria-label={`Edit ${c.name}`} onClick={() => props.onEdit(c)}>
-                ✎
-              </button>
-              <button className="icon" title="Delete connection" aria-label={`Delete ${c.name}`} onClick={() => props.onDelete(c)}>
-                ✕
+              <button
+                className="icon"
+                title="More actions (or right-click)"
+                aria-label={`More actions for ${c.name}`}
+                aria-haspopup="menu"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setMenu({ conn: c, x: r.left, y: r.bottom + 2 });
+                }}
+              >
+                ⋯
               </button>
             </>
           }
@@ -177,6 +190,33 @@ export function ConnectionTree(props: {
       ))}
     </ul>
     </Filter.Provider>
+  );
+}
+
+/** A floating menu at (x, y); closes on pick, outside click or Escape. */
+function ConnMenu(props: { x: number; y: number; onClose: () => void; items: [string, () => void, boolean?][] }) {
+  useEffect(() => {
+    const close = () => props.onClose();
+    const key = (e: KeyboardEvent) => e.key === "Escape" && close();
+    // Deferred so the click that opened the menu doesn't close it.
+    const t = setTimeout(() => window.addEventListener("mousedown", close));
+    window.addEventListener("keydown", key);
+    window.addEventListener("blur", close);
+    return () => (clearTimeout(t), window.removeEventListener("mousedown", close), window.removeEventListener("keydown", key), window.removeEventListener("blur", close));
+  }, [props]);
+  return (
+    <div
+      className="menu"
+      role="menu"
+      style={{ left: Math.min(props.x, window.innerWidth - 190), top: Math.min(props.y, window.innerHeight - 170) }}
+      onMouseDown={(e) => e.stopPropagation()}
+    >
+      {props.items.map(([label, run, danger]) => (
+        <button key={label} role="menuitem" className={danger ? "danger" : undefined} autoFocus={label === props.items[0][0]} onClick={() => (props.onClose(), run())}>
+          {label}
+        </button>
+      ))}
+    </div>
   );
 }
 
