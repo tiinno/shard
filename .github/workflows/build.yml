@@ -66,7 +66,9 @@ jobs:
       # Unsigned: macOS builds come out ad-hoc signed, Windows ones trigger SmartScreen on first run.
       # No AppImage on Linux: its 80 MB tool download and upload time out from the dev server.
       - run: pnpm tauri build ${{ runner.os == 'Linux' && '--bundles deb,rpm' || '' }}
+      # Uploads from the office network to GitHub often time out; that should not fail a passing build.
       - uses: actions/upload-artifact@v7
+        continue-on-error: true
         with:
           name: shard-${{ runner.os }}
           path: |
