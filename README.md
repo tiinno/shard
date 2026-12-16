@@ -52,7 +52,7 @@ macOS, Windows and Linux. Saved passwords go to the macOS Keychain, the Windows 
 Manager, or the Secret Service on Linux (GNOME Keyring or KWallet must be running; without one,
 saving a password fails rather than silently forgetting it). `.github/workflows/build.yml`
 builds and tests all three and uploads the bundles (`.app`/`.dmg`, `.msi`/`.exe`,
-`.deb`/`.AppImage`). Only macOS has been run by hand so far.
+`.deb`/`.rpm`). Only macOS has been run by hand so far.
 
 Linux build needs: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 libssl-dev libdbus-1-dev`.
