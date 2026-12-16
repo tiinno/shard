@@ -8,6 +8,10 @@ on:
     paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
 
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
 jobs:
   build:
     name: build (${{ matrix.name }})
