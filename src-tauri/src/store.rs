@@ -184,7 +184,7 @@ pub fn pg_options(url: &str, password: Option<String>) -> Result<PgConnectOption
     if let Some(pw) = password {
         opts = opts.password(&pw);
     }
-    Ok(opts.application_name("db-craft"))
+    Ok(opts.application_name("Shard"))
 }
 
 pub async fn open(target: &Target, password: Option<String>) -> Result<Arc<dyn Driver>> {

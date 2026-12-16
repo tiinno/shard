@@ -109,7 +109,7 @@ export default function App() {
   return (
     <div className={`app env-frame-${activeConn?.env ?? "none"}`}>
       <header className="topbar">
-        <span className="brand">db-craft</span>
+        <span className="brand">Shard</span>
         <span className="sep" />
         {current ? (
           <span className="conn-chip" title={current.kind === "postgres" ? current.url : current.path}>

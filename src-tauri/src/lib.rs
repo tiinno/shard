@@ -278,7 +278,7 @@ async fn pick_file(app: tauri::AppHandle, save: bool, name: Option<String>, filt
     rx.await.ok().flatten().map(|p| p.display().to_string())
 }
 
-/// What a backup file says about itself (None for SQL files not made by db-craft).
+/// What a backup file says about itself (None for SQL files not made by Shard).
 #[tauri::command]
 fn backup_info(path: String) -> Result<Option<backup::Header>> {
     restore::read_header(Path::new(&path))
@@ -365,7 +365,7 @@ pub fn run() {
             let dir = app.path().app_config_dir()?;
             let store = Store::new(&dir);
             if let Err(e) = store.migrate() {
-                eprintln!("db-craft: could not move saved URL passwords to the Keychain: {e}");
+                eprintln!("Shard: could not move saved URL passwords to the Keychain: {e}");
             }
             app.manage(App {
                 store,

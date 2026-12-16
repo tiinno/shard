@@ -271,7 +271,7 @@ export function RestoreDialog(props: {
   const modes: { value: RestoreMode["mode"]; label: string; hint: string; disabled?: boolean }[] = [
     { value: "new", label: conn.kind === "postgres" ? "New database" : "New file", hint: "safest" },
     { value: "into", label: `Run into ${db}`, hint: "adds to what is there" },
-    { value: "replace", label: `Replace ${db}`, hint: canReplace ? "drops first" : "needs a full db-craft backup", disabled: !canReplace },
+    { value: "replace", label: `Replace ${db}`, hint: canReplace ? "drops first" : "needs a full Shard backup", disabled: !canReplace },
   ];
 
   return (
@@ -289,7 +289,7 @@ export function RestoreDialog(props: {
             {header
               ? wrongKind
                 ? `This is a ${header.dialect} backup; restore it into a ${header.dialect} connection.`
-                : `db-craft backup · ${header.dialect === "postgres" ? `schemas ${header.schemas.join(", ")} · ` : ""}${CONTENT_LABEL[header.content]}${header.whole ? "" : " · picked tables"}`
+                : `Shard backup · ${header.dialect === "postgres" ? `schemas ${header.schemas.join(", ")} · ` : ""}${CONTENT_LABEL[header.content]}${header.whole ? "" : " · picked tables"}`
               : "SQL script (pg_dump plain format and sqlite3 .dump work too)"}
           </span>
         )}

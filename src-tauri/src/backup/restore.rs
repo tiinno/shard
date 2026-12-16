@@ -1,4 +1,4 @@
-//! Run a SQL script (db-craft dump, pg_dump plain file, sqlite3 `.dump`) inside one
+//! Run a SQL script (Shard dump, pg_dump plain file, sqlite3 `.dump`) inside one
 //! transaction, so a failed or cancelled restore changes nothing.
 
 use std::io::{BufRead, BufReader};
@@ -39,7 +39,7 @@ fn check_header(file: &Path, dialect: &str, mode: &Mode) -> Result<Option<Header
     let mut magic = [0u8; 5];
     let n = std::io::Read::read(&mut std::fs::File::open(file).map_err(|e| e.to_string())?, &mut magic).map_err(|e| e.to_string())?;
     if &magic[..n] == b"PGDMP" {
-        return Err("this is a pg_dump custom-format archive; db-craft restores plain SQL. Convert it first: pg_restore -f out.sql <file>".into());
+        return Err("this is a pg_dump custom-format archive; Shard restores plain SQL. Convert it first: pg_restore -f out.sql <file>".into());
     }
     let header = read_header(file)?;
     if let Some(h) = &header {
@@ -51,7 +51,7 @@ fn check_header(file: &Path, dialect: &str, mode: &Mode) -> Result<Option<Header
         match &header {
             Some(h) if h.whole && h.content != Content::DataOnly => {}
             Some(_) => return Err("replace needs a backup of whole schemas with their structure; restore into a new database instead".into()),
-            None => return Err("replace needs a backup made by db-craft; restore into a new database instead".into()),
+            None => return Err("replace needs a backup made by Shard; restore into a new database instead".into()),
         }
     }
     Ok(header)

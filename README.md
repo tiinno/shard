@@ -1,4 +1,7 @@
-# db-craft
+# Shard
+
+Formerly db-craft. The repo, crate and bundle id `dev.dbcraft.app` keep the old name, so saved
+connections, history and Keychain entries carry over.
 
 A lightweight DBeaver-style database client: Tauri 2 + Rust (`sqlx`) backend, React +
 CodeMirror + Glide Data Grid frontend. No JVM is loaded.
@@ -39,7 +42,7 @@ cd .. && pnpm test                                      # statement splitter (no
 
 ## Footprint
 
-`cargo tauri build --bundles app` gives a 6.7 MB `db-craft.app`. Idle memory 8 s after launch,
+`cargo tauri build --bundles app` gives a 6.7 MB `Shard.app`. Idle memory 8 s after launch,
 measured with `scripts/bench-memory.sh` (app plus its WebKit helpers, RSS, Apple silicon,
 macOS 27): about 162 MB in total, 89 MB of it in the app process.
 

@@ -44,7 +44,8 @@ impl Selection {
     }
 }
 
-/// First line of every db-craft dump; restore reads it to know whether "replace" is safe.
+/// First line of every dump; restore reads it to know whether "replace" is safe.
+/// Kept as "db-craft-dump" from before the rename so older backups still restore.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Header {
     pub dialect: String,
