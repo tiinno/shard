@@ -10,7 +10,7 @@ const CONTENT: { value: Content; label: string; hint: string }[] = [
 ];
 
 const size = (n: number) => (n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1 << 20)).toFixed(1)} MB`);
-const base = (path: string) => path.split("/").pop() ?? path;
+const base = (path: string) => path.split(/[\\/]/).pop() ?? path;
 const dbName = (c: ConnConfig) => (c.kind === "postgres" ? decodeURIComponent(new URL(c.url).pathname.slice(1)) || "postgres" : base(c.path));
 const stamp = (d = new Date()) => {
   const p = (n: number) => String(n).padStart(2, "0");

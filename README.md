@@ -46,6 +46,17 @@ cd .. && pnpm test                                      # statement splitter (no
 measured with `scripts/bench-memory.sh` (app plus its WebKit helpers, RSS, Apple silicon,
 macOS 27): about 162 MB in total, 89 MB of it in the app process.
 
+## Platforms
+
+macOS, Windows and Linux. Saved passwords go to the macOS Keychain, the Windows Credential
+Manager, or the Secret Service on Linux (GNOME Keyring or KWallet must be running; without one,
+saving a password fails rather than silently forgetting it). `.github/workflows/build.yml`
+builds and tests all three and uploads the bundles (`.app`/`.dmg`, `.msi`/`.exe`,
+`.deb`/`.AppImage`). Only macOS has been run by hand so far.
+
+Linux build needs: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+libssl-dev libdbus-1-dev`.
+
 ## Signing (macOS)
 
 The Keychain remembers which app may read a saved password by its code signature. An ad-hoc

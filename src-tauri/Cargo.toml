@@ -22,7 +22,8 @@ tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread"] }
 async-trait = "0.1"
 futures-util = "0.3"
 # Without a native backend feature keyring silently uses an in-memory mock store.
-keyring = { version = "3", features = ["apple-native", "windows-native"] }
+# macOS Keychain, Windows Credential Manager, and the Secret Service (GNOME Keyring / KWallet) on Linux.
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 url = "2"
 percent-encoding = "2"
 tauri-plugin-dialog = "2"

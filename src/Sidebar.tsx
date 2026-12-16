@@ -1,4 +1,5 @@
 import { createContext, ReactNode, useContext, useEffect, useState } from "react";
+import { KEYS } from "./keys";
 import { api, ConnConfig, Env, Target } from "./api";
 import { EnvTag } from "./env";
 import { Modal } from "./Modal";
@@ -178,7 +179,7 @@ export function ConnectionTree(props: {
           onMenu={(x, y) => setMenu({ conn: c, x, y })}
           actions={
             <>
-              <button className="icon" title="New SQL editor (⌘T)" aria-label={`New SQL editor for ${c.name}`} onClick={() => open.sql(c)}>
+              <button className="icon" title={`New SQL editor (${KEYS.newSql})`} aria-label={`New SQL editor for ${c.name}`} onClick={() => open.sql(c)}>
                 SQL
               </button>
               <button

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { KEYS } from "./keys";
 import { api, ConnConfig } from "./api";
 import { BackupDialog, RestoreDialog } from "./Backup";
 import { ENV_LABEL, EnvTag } from "./env";
@@ -59,7 +60,7 @@ export default function App() {
       addTab({ key: `t-${c.id}-${schema}-${table}`, title: `${schema}.${table}`, kind: "table", connId: c.id, schema, table }),
   };
 
-  // ⌘T: new SQL editor on the toolbar's connection (or the only one). ⌘W belongs to the native menu.
+  // ⌘T / Ctrl+T: new SQL editor on the toolbar's connection (or the only one). ⌘W belongs to the native menu.
   const shortcut = useRef<(e: KeyboardEvent) => void>();
   shortcut.current = (e) => {
     if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "t") return;
@@ -121,7 +122,7 @@ export default function App() {
           <span className="muted">No connection selected</span>
         )}
         <div className="conn-tools" role="group" aria-label="Connection actions">
-          {tool("SQL", "M4 17l6-5-6-5M12 19h8", open.sql, "New SQL editor (⌘T)")}
+          {tool("SQL", "M4 17l6-5-6-5M12 19h8", open.sql, `New SQL editor (${KEYS.newSql})`)}
           {tool("Back up", "M12 3v12M7 10l5 5 5-5M5 21h14", setBackingUp, "Back up to a .sql file")}
           {tool("Restore", "M12 21V9M7 14l5-5 5 5M5 3h14", setRestoring, "Restore from a .sql file")}
           {tool("Edit", "M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4", setEditing, "Edit connection")}
@@ -175,7 +176,7 @@ export default function App() {
           <div className="empty">
             Add a connection, then open a table or a SQL editor.
             <br />
-            <span className="muted">⌘T new SQL editor · ⌘↵ run statement · ⇧⌘↵ run script · ⌘. stop</span>
+            <span className="muted">{KEYS.newSql} new SQL editor · {KEYS.run} run statement · {KEYS.script} run script · {KEYS.stop} stop</span>
           </div>
         )}
         {tabs.map((t) => {

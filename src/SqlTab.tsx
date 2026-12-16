@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { KEYS } from "./keys";
 import { EditorView, basicSetup } from "codemirror";
 import { keymap } from "@codemirror/view";
 import { Compartment, Prec } from "@codemirror/state";
@@ -311,12 +312,12 @@ export function SqlTab({ conn, active, onPending }: { conn: ConnConfig; active: 
       <div className="sql-main">
         <div className="toolbar">
           <button className="primary" onClick={runStatement} disabled={phase === "starting"} title="Runs the selection, or the statement at the cursor">
-            Run statement <kbd>⌘↵</kbd>
+            Run statement <kbd>{KEYS.run}</kbd>
           </button>
-          <button onClick={runScript} disabled={phase === "starting"} title="Run the whole editor (⇧⌘↵)">
+          <button onClick={runScript} disabled={phase === "starting"} title={`Run the whole editor (${KEYS.script})`}>
             Run script
           </button>
-          <button className="danger" onClick={stop} disabled={!busy} title="Stop (⌘.)">
+          <button className="danger" onClick={stop} disabled={!busy} title={`Stop (${KEYS.stop})`}>
             Stop
           </button>
           <span className="spacer" />
