@@ -23,6 +23,8 @@ export default function App() {
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
   const [treeKey, setTreeKey] = useState(0);
+  // The connection the top-bar toolbar acts on: last picked in the explorer, else the active tab's.
+  const [selectedId, setSelectedId] = useState("");
 
   useEffect(() => {
     api.listConnections().then(setConns, (e) => setError(String(e)));
@@ -32,6 +34,7 @@ export default function App() {
   const addTab = (tab: Tab) => {
     setTabs((t) => (t.some((x) => x.key === tab.key) ? t : [...t, tab]));
     setActive(tab.key);
+    setSelectedId(tab.connId);
   };
   // Keep a tab selected whenever any remain.
   const keep = (rest: Tab[]) => {
@@ -59,7 +62,7 @@ export default function App() {
   const shortcut = useRef<(e: KeyboardEvent) => void>();
   shortcut.current = (e) => {
     if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "t") return;
-    const c = connOf(tabs.find((t) => t.key === active)?.connId ?? "") ?? (conns.length === 1 ? conns[0] : undefined);
+    const c = current ?? (conns.length === 1 ? conns[0] : undefined);
     if (c) {
       e.preventDefault();
       open.sql(c);
@@ -91,21 +94,37 @@ export default function App() {
   };
 
   const activeConn = connOf(tabs.find((t) => t.key === active)?.connId ?? "");
+  const current = connOf(selectedId) ?? activeConn;
+  const tool = (label: string, icon: string, run: (c: ConnConfig) => void, title: string) => (
+    <button className="tool" disabled={!current} title={current ? `${title} — ${current.name}` : "Pick a connection in the explorer first"} onClick={() => current && run(current)}>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d={icon} />
+      </svg>
+      {label}
+    </button>
+  );
 
   return (
     <div className={`app env-frame-${activeConn?.env ?? "none"}`}>
       <header className="topbar">
         <span className="brand">db-craft</span>
         <span className="sep" />
-        {activeConn ? (
-          <span className="conn-chip" title={activeConn.kind === "postgres" ? activeConn.url : activeConn.path}>
-            <EnvTag env={activeConn.env} badge={false} />
-            {activeConn.name}
-            {activeConn.env && <span className={`badge env-${activeConn.env}`}>{ENV_LABEL[activeConn.env]}</span>}
+        {current ? (
+          <span className="conn-chip" title={current.kind === "postgres" ? current.url : current.path}>
+            <EnvTag env={current.env} badge={false} />
+            {current.name}
+            {current.env && <span className={`badge env-${current.env}`}>{ENV_LABEL[current.env]}</span>}
           </span>
         ) : (
-          <span className="muted">No tab open</span>
+          <span className="muted">No connection selected</span>
         )}
+        <div className="toolbar" role="toolbar" aria-label="Connection actions">
+          {tool("SQL", "M4 17l6-5-6-5M12 19h8", open.sql, "New SQL editor (⌘T)")}
+          {tool("Back up", "M12 3v12M7 10l5 5 5-5M5 21h14", setBackingUp, "Back up to a .sql file")}
+          {tool("Restore", "M12 21V9M7 14l5-5 5 5M5 3h14", setRestoring, "Restore from a .sql file")}
+          {tool("Edit", "M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4", setEditing, "Edit connection")}
+          {tool("Disconnect", "M18 6L6 18M8 6h-2a2 2 0 0 0-2 2v2M16 18h2a2 2 0 0 0 2-2v-2", disconnect, "Disconnect")}
+        </div>
       </header>
       <div className="workspace">
       <nav className="explorer" aria-label="Database explorer">
@@ -131,7 +150,7 @@ export default function App() {
             No connections yet. <button onClick={() => setAdding(true)}>Add connection</button>
           </div>
         )}
-        <ConnectionTree key={treeKey} conns={conns} filter={filter} open={open} onDelete={remove} onEdit={setEditing} onDisconnect={disconnect} onBackup={setBackingUp} onRestore={setRestoring} />
+        <ConnectionTree key={treeKey} selected={current?.id} onSelect={(c) => setSelectedId(c.id)} conns={conns} filter={filter} open={open} onDelete={remove} onEdit={setEditing} onDisconnect={disconnect} onBackup={setBackingUp} onRestore={setRestoring} />
       </nav>
       <main>
         <div className="tabs" role="tablist">
@@ -139,7 +158,7 @@ export default function App() {
             const c = connOf(t.connId);
             return (
               <div key={t.key} className={`tab env-${c?.env ?? "none"}${t.key === active ? " active" : ""}`}>
-                <button role="tab" aria-selected={t.key === active} className="tab-label" onClick={() => setActive(t.key)} title={`${t.title} · ${c?.name}`}>
+                <button role="tab" aria-selected={t.key === active} className="tab-label" onClick={() => (setActive(t.key), setSelectedId(t.connId))} title={`${t.title} · ${c?.name}`}>
                   <EnvTag env={c?.env} badge={false} />
                   {t.title} <span className="muted">· {c?.name}</span>
                 </button>

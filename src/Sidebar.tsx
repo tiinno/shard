@@ -6,7 +6,7 @@ import { Modal } from "./Modal";
 type Open = { sql: (c: ConnConfig) => void; table: (c: ConnConfig, schema: string, table: string) => void };
 
 /** A tree item whose children load on first expand; `refresh` reloads them. `expand` shows them without toggling. */
-function Node(props: { label: ReactNode; title?: string; load?: () => Promise<ReactNode[]>; onOpen?: () => void; actions?: ReactNode; refreshable?: boolean; expand?: boolean; onMenu?: (x: number, y: number) => void }) {
+function Node(props: { label: ReactNode; title?: string; load?: () => Promise<ReactNode[]>; onOpen?: () => void; actions?: ReactNode; refreshable?: boolean; expand?: boolean; onMenu?: (x: number, y: number) => void; onSelect?: () => void; selected?: boolean }) {
   const [open, setOpen] = useState(false);
   const [kids, setKids] = useState<ReactNode[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -38,7 +38,11 @@ function Node(props: { label: ReactNode; title?: string; load?: () => Promise<Re
 
   return (
     <li role="treeitem" aria-expanded={props.load ? shown : undefined}>
-      <div className="node" onContextMenu={props.onMenu && ((e) => (e.preventDefault(), props.onMenu!(e.clientX, e.clientY)))}>
+      <div
+        className={props.selected ? "node selected" : "node"}
+        onMouseDown={props.onSelect}
+        onContextMenu={props.onMenu && ((e) => (e.preventDefault(), props.onMenu!(e.clientX, e.clientY)))}
+      >
         {props.load ? (
           <button className="caret" aria-label={shown ? "Collapse" : "Expand"} onClick={toggle}>
             {busy ? "…" : shown ? "▾" : "▸"}
@@ -135,6 +139,8 @@ export function ConnectionTree(props: {
   onDisconnect: ConnAction;
   onBackup: ConnAction;
   onRestore: ConnAction;
+  selected?: string;
+  onSelect: ConnAction;
 }) {
   const { open } = props;
   const [menu, setMenu] = useState<{ conn: ConnConfig; x: number; y: number } | null>(null);
@@ -165,6 +171,8 @@ export function ConnectionTree(props: {
               <b>{c.name}</b> <span className="muted">{c.kind}</span>
             </>
           }
+          selected={c.id === props.selected}
+          onSelect={() => props.onSelect(c)}
           onMenu={(x, y) => setMenu({ conn: c, x, y })}
           actions={
             <>
