@@ -60,8 +60,9 @@ jobs:
         run: cargo test --lib
 
       # Unsigned: macOS builds come out ad-hoc signed, Windows ones trigger SmartScreen on first run.
-      # No AppImage on Linux: its 80 MB tool download and upload time out from the dev server.
-      - run: pnpm tauri build ${{ runner.os == 'Linux' && '--bundles deb,rpm' || '' }}
+      # Linux: no AppImage (its 80 MB tool download and upload time out from the dev server).
+      # Windows: NSIS only; WiX's MSI validation (ICE) fails under the runner's NETWORK SERVICE account.
+      - run: pnpm tauri build ${{ runner.os == 'Linux' && '--bundles deb,rpm' || runner.os == 'Windows' && '--bundles nsis' || '' }}
       # Uploads from the office network to GitHub often time out; that should not fail a passing build.
       - uses: actions/upload-artifact@v7
         continue-on-error: true
@@ -70,7 +71,6 @@ jobs:
           path: |
             src-tauri/target/release/bundle/macos/*.app
             src-tauri/target/release/bundle/dmg/*.dmg
-            src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/rpm/*.rpm
