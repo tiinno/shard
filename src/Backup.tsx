@@ -112,6 +112,18 @@ export function BackupDialog({ conn, onClose }: { conn: ConnConfig; onClose: () 
     setPicked(rest);
   };
 
+  const allTables = (s: string, on: boolean) => {
+    const rest = { ...picked };
+    if (on) delete rest[s];
+    else rest[s] = new Set();
+    setPicked(rest);
+  };
+  const allOrNone = (all: () => void, none: () => void) => (
+    <span className="all-none">
+      <button className="link" disabled={busy} onClick={all}>All</button>·<button className="link" disabled={busy} onClick={none}>None</button>
+    </span>
+  );
+
   const chosen = [...checked].filter((s) => !picked[s] || picked[s].size > 0);
   const backup = async () => {
     const path = await api.pickFile(true, "SQL", ["sql"], `${dbName(conn).replace(/\.\w+$/, "")}-${stamp()}.sql`);
@@ -137,7 +149,10 @@ export function BackupDialog({ conn, onClose }: { conn: ConnConfig; onClose: () 
         </div>
       </fieldset>
       <fieldset>
-        <legend>{conn.kind === "postgres" ? "Schemas and tables" : "Tables"}</legend>
+        <legend>
+          {conn.kind === "postgres" ? "Schemas and tables" : "Tables"}
+          {conn.kind === "postgres" && (schemas?.length ?? 0) > 1 && allOrNone(() => setChecked(new Set(schemas)), () => setChecked(new Set()))}
+        </legend>
         {!schemas && <span className="muted">Loading…</span>}
         {error && <pre className="error">{error}</pre>}
         <ul className="pick">
@@ -162,6 +177,7 @@ export function BackupDialog({ conn, onClose }: { conn: ConnConfig; onClose: () 
               </div>
               {open === s && checked.has(s) && (
                 <ul className="pick-tables">
+                  {!!tables[s]?.length && <li className="pick-all">{allOrNone(() => allTables(s, true), () => allTables(s, false))}</li>}
                   {tables[s]?.length === 0 && <li className="muted">No tables</li>}
                   {tables[s]?.map((t) => (
                     <li key={t}>

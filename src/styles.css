@@ -141,6 +141,9 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .pick > li + li { border-top: 1px solid var(--line); }
 .pick-row { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; }
 .pick-tables { list-style: none; margin: 0; padding: 0 10px 8px 32px; columns: 2; }
+.pick-tables .pick-all { column-span: all; margin-bottom: 2px; }
+.all-none { margin-left: 10px; color: var(--muted); font-size: 12px; }
+.all-none button.link { padding: 0 4px; }
 .modal label.check, label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--text); }
 .check input { width: auto; margin: 0; }
 button.link { background: none; border: none; color: var(--accent); padding: 2px 4px; }
