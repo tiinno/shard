@@ -43,6 +43,25 @@ cd .. && pnpm test                                      # statement splitter (no
 measured with `scripts/bench-memory.sh` (app plus its WebKit helpers, RSS, Apple silicon,
 macOS 27): about 162 MB in total, 89 MB of it in the app process.
 
+## Signing (macOS)
+
+The Keychain remembers which app may read a saved password by its code signature. An ad-hoc
+build gets a new identity on every rebuild, so macOS asks again each time. `pnpm release` signs
+with a local self-signed identity (default name `db-craft local signing`, override with
+`DBCRAFT_SIGNING_IDENTITY`), so the identity stays the same across builds. Create one once:
+
+```sh
+openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 3650 \
+  -subj "/CN=db-craft local signing" -addext "basicConstraints=critical,CA:false" \
+  -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+openssl pkcs12 -export -legacy -inkey key.pem -in cert.pem -out id.p12 -passout pass:tmp
+security import id.p12 -k ~/Library/Keychains/login.keychain-db -P tmp -T /usr/bin/codesign
+rm key.pem id.p12
+```
+
+It is for this Mac only; other Macs still see an unidentified developer. Plain
+`cargo tauri build` stays ad-hoc signed.
+
 ## Layout
 
 - `src-tauri/src/driver/`: the `Driver` / `Cursor` / `Cancel` traits plus the native sqlx
