@@ -47,9 +47,9 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
 .topbar .sep { width: 1px; height: 18px; background: var(--line); }
 .conn-chip { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; background: var(--raised); border: 1px solid #343843; border-radius: 6px; }
 .conn-chip .badge { margin: 0 0 0 2px; }
-.toolbar { display: flex; gap: 2px; }
-.toolbar .tool { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: none; background: none; color: var(--text-2); }
-.toolbar .tool:hover:not(:disabled) { background: var(--raised); color: var(--text); }
+.conn-tools { display: flex; gap: 2px; }
+.conn-tools .tool { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: none; background: none; color: var(--text-2); }
+.conn-tools .tool:hover:not(:disabled) { background: var(--raised); color: var(--text); }
 .node.selected { box-shadow: inset 2px 0 var(--accent); background: var(--raised); }
 .workspace { flex: 1; display: flex; min-height: 0; }
 .explorer { width: 260px; min-width: 200px; flex: none; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); overflow: hidden; resize: horizontal; }

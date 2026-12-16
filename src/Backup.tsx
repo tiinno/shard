@@ -102,6 +102,11 @@ export function BackupDialog({ conn, onClose }: { conn: ConnConfig; onClose: () 
     const next = new Set(checked);
     next.has(s) ? next.delete(s) : next.add(s);
     setChecked(next);
+    // Ticking a schema whose tables were all unticked brings them back.
+    if (next.has(s) && picked[s]?.size === 0) {
+      const { [s]: _, ...rest } = picked;
+      setPicked(rest);
+    }
   };
   const toggleTable = (s: string, t: string) => {
     const set = new Set(picked[s] ?? tables[s]);
@@ -151,7 +156,11 @@ export function BackupDialog({ conn, onClose }: { conn: ConnConfig; onClose: () 
       <fieldset>
         <legend>
           {conn.kind === "postgres" ? "Schemas and tables" : "Tables"}
-          {conn.kind === "postgres" && (schemas?.length ?? 0) > 1 && allOrNone(() => setChecked(new Set(schemas)), () => setChecked(new Set()))}
+          {conn.kind === "postgres" && (schemas?.length ?? 0) > 1 && allOrNone(() => {
+            // All means every table too: a schema narrowed to none would stay out of the backup.
+            setChecked(new Set(schemas));
+            setPicked(Object.fromEntries(Object.entries(picked).filter(([, t]) => t.size > 0)));
+          }, () => setChecked(new Set()))}
         </legend>
         {!schemas && <span className="muted">Loading…</span>}
         {error && <pre className="error">{error}</pre>}

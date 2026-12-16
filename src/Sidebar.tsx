@@ -37,10 +37,12 @@ function Node(props: { label: ReactNode; title?: string; load?: () => Promise<Re
   };
 
   return (
-    <li role="treeitem" aria-expanded={props.load ? shown : undefined}>
+    <li role="treeitem" aria-expanded={props.load ? shown : undefined} aria-selected={props.onSelect ? !!props.selected : undefined}>
       <div
         className={props.selected ? "node selected" : "node"}
+        // Mouse-down because WebKit doesn't focus buttons on click; focus covers the keyboard.
         onMouseDown={props.onSelect}
+        onFocus={props.onSelect}
         onContextMenu={props.onMenu && ((e) => (e.preventDefault(), props.onMenu!(e.clientX, e.clientY)))}
       >
         {props.load ? (

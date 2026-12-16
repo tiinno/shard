@@ -23,7 +23,8 @@ export default function App() {
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
   const [treeKey, setTreeKey] = useState(0);
-  // The connection the top-bar toolbar acts on: last picked in the explorer, else the active tab's.
+  // A connection picked in the explorer; the top-bar toolbar acts on it, else on the active tab's.
+  // Opening or switching tabs drops the pick, so closing tabs never leaves the toolbar on a stale one.
   const [selectedId, setSelectedId] = useState("");
 
   useEffect(() => {
@@ -34,7 +35,7 @@ export default function App() {
   const addTab = (tab: Tab) => {
     setTabs((t) => (t.some((x) => x.key === tab.key) ? t : [...t, tab]));
     setActive(tab.key);
-    setSelectedId(tab.connId);
+    setSelectedId("");
   };
   // Keep a tab selected whenever any remain.
   const keep = (rest: Tab[]) => {
@@ -58,7 +59,7 @@ export default function App() {
       addTab({ key: `t-${c.id}-${schema}-${table}`, title: `${schema}.${table}`, kind: "table", connId: c.id, schema, table }),
   };
 
-  // ⌘T: new SQL editor on the active tab's connection (or the only one). ⌘W belongs to the native menu.
+  // ⌘T: new SQL editor on the toolbar's connection (or the only one). ⌘W belongs to the native menu.
   const shortcut = useRef<(e: KeyboardEvent) => void>();
   shortcut.current = (e) => {
     if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "t") return;
@@ -89,6 +90,7 @@ export default function App() {
   const disconnect = (c: ConnConfig, asked = false) => {
     if (!asked && !discardOk(tabs.filter((t) => t.connId === c.id))) return;
     // Close its tabs first so their open cursors are released before the pool closes.
+    if (selectedId === c.id) setSelectedId("");
     keep(tabs.filter((t) => t.connId !== c.id));
     api.disconnect(c.id).catch((e) => setError(String(e)));
   };
@@ -118,7 +120,7 @@ export default function App() {
         ) : (
           <span className="muted">No connection selected</span>
         )}
-        <div className="toolbar" role="toolbar" aria-label="Connection actions">
+        <div className="conn-tools" role="group" aria-label="Connection actions">
           {tool("SQL", "M4 17l6-5-6-5M12 19h8", open.sql, "New SQL editor (⌘T)")}
           {tool("Back up", "M12 3v12M7 10l5 5 5-5M5 21h14", setBackingUp, "Back up to a .sql file")}
           {tool("Restore", "M12 21V9M7 14l5-5 5 5M5 3h14", setRestoring, "Restore from a .sql file")}
@@ -158,7 +160,7 @@ export default function App() {
             const c = connOf(t.connId);
             return (
               <div key={t.key} className={`tab env-${c?.env ?? "none"}${t.key === active ? " active" : ""}`}>
-                <button role="tab" aria-selected={t.key === active} className="tab-label" onClick={() => (setActive(t.key), setSelectedId(t.connId))} title={`${t.title} · ${c?.name}`}>
+                <button role="tab" aria-selected={t.key === active} className="tab-label" onClick={() => (setActive(t.key), setSelectedId(""))} title={`${t.title} · ${c?.name}`}>
                   <EnvTag env={c?.env} badge={false} />
                   {t.title} <span className="muted">· {c?.name}</span>
                 </button>
