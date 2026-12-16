@@ -3,7 +3,9 @@ name: build
 on:
   push:
     branches: [master]
+    paths-ignore: ['**.md', 'docs/**']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
 
 jobs:
@@ -13,27 +15,29 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Self-hosted on the tiinno org runner (free); GitHub bills macOS minutes at 10x.
+          # tiinno org self-hosted runners (docs/self-hosted-runners.md): no GitHub minutes billed.
           - name: macOS
             runs-on: [self-hosted, macOS, ARM64, tiinno-mac]
           - name: Windows
-            runs-on: windows-latest
+            runs-on: [self-hosted, Windows, X64, tiinno-windows]
           - name: Linux
-            runs-on: ubuntu-22.04
+            runs-on: [self-hosted, Linux, X64, tiinno-linux]
     runs-on: ${{ matrix.runs-on }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Linux system libraries
         if: runner.os == 'Linux'
+        # Preinstalled on the self-hosted runner; only install where missing.
         run: |
+          dpkg -s libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev >/dev/null 2>&1 && exit 0
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -51,7 +55,7 @@ jobs:
 
       # Unsigned: macOS builds come out ad-hoc signed, Windows ones trigger SmartScreen on first run.
       - run: pnpm tauri build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: shard-${{ runner.os }}
           path: |
