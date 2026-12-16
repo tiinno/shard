@@ -8,11 +8,19 @@ on:
 
 jobs:
   build:
+    name: build (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-22.04]
-    runs-on: ${{ matrix.os }}
+        include:
+          # Self-hosted on the tiinno org runner (free); GitHub bills macOS minutes at 10x.
+          - name: macOS
+            runs-on: [self-hosted, macOS, ARM64, tiinno-mac]
+          - name: Windows
+            runs-on: windows-latest
+          - name: Linux
+            runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.runs-on }}
     steps:
       - uses: actions/checkout@v4
 
