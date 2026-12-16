@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2f3b"/>
+      <stop offset="1" stop-color="#111318"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.52" r="0.42">
+      <stop offset="0" stop-color="#4c8dff" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#4c8dff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.02"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="url(#edge)" stroke-width="3"/>
+  <circle cx="512" cy="530" r="330" fill="url(#glow)"/>
+  <!-- main shard -->
+  <polygon points="566,208 340,528 534,500" fill="#a9c8ff"/>
+  <polygon points="566,208 534,500 704,462" fill="#6aa0ff"/>
+  <polygon points="340,528 500,826 534,500" fill="#3f78ec"/>
+  <polygon points="534,500 500,826 704,462" fill="#2553c2"/>
+  <polyline points="566,208 534,500 500,826" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="4" stroke-linejoin="round"/>
+  <!-- small shard -->
+  <polygon points="726,566 660,650 712,642" fill="#8fb6ff"/>
+  <polygon points="726,566 712,642 786,654" fill="#4c8dff"/>
+  <polygon points="660,650 694,770 712,642" fill="#3266d6"/>
+  <polygon points="712,642 694,770 786,654" fill="#1f46a8"/>
+  <!-- chip -->
+  <polygon points="300,640 270,700 322,688" fill="#6aa0ff" opacity="0.85"/>
+  <polygon points="300,640 322,688 340,660" fill="#2f63d0" opacity="0.85"/>
+</svg>
