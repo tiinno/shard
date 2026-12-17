@@ -268,3 +268,113 @@ async fn postgres_session_survives_errors_and_cancels() {
     assert_eq!(count(&db, "SELECT count(*) FROM dbcraft_tx").await, "2");
     run_all(&db, "DROP TABLE dbcraft_tx").await.unwrap();
 }
+
+/// Runs only with DBCRAFT_MYSQL_URL set (MySQL or MariaDB), e.g. mysql://root:pw@127.0.0.1:3306/shop
+async fn mysql_db() -> Option<mysql::MySql> {
+    let url = std::env::var("DBCRAFT_MYSQL_URL").ok()?;
+    let db = mysql::MySql::connect(url.parse().unwrap()).await.unwrap();
+    run_all(&db, "CREATE TABLE IF NOT EXISTS dbcraft_ten (d int PRIMARY KEY);
+                  INSERT IGNORE INTO dbcraft_ten VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)").await.unwrap();
+    Some(db)
+}
+
+/// Runs for minutes; KILL QUERY makes it fail with "interrupted" (SLEEP/BENCHMARK would just return).
+const MYSQL_SLOW: &str = "SELECT sum(a.d + k.d) FROM dbcraft_ten a, dbcraft_ten b, dbcraft_ten c, dbcraft_ten d, dbcraft_ten e,
+                          dbcraft_ten f, dbcraft_ten g, dbcraft_ten h, dbcraft_ten i, dbcraft_ten j, dbcraft_ten k";
+
+#[tokio::test]
+async fn mysql_smoke() {
+    let Some(db) = mysql_db().await else { return };
+    run_all(
+        &db,
+        "DROP TABLE IF EXISTS dbcraft_t;
+         CREATE TABLE dbcraft_t (id int PRIMARY KEY, amount decimal(10,2), at datetime, j json, b varbinary(4),
+                                 e enum('a','b'), name varchar(50)) CHARACTER SET utf8mb4;
+         INSERT INTO dbcraft_t VALUES (1, 12.50, '2026-01-02 03:04:05', '{\"k\": 1}', x'00ff', 'b', 'สมชาย');",
+    )
+    .await
+    .unwrap();
+    let schema = count(&db, "SELECT DATABASE()").await;
+    assert!(db.schemas().await.unwrap().contains(&schema));
+    assert!(!db.schemas().await.unwrap().contains(&"mysql".to_string()), "system schemas are hidden");
+    assert!(db.tables(&schema).await.unwrap().contains(&"dbcraft_t".to_string()));
+    let cols = db.columns(&schema, "dbcraft_t").await.unwrap();
+    assert!(cols[0].primary_key && !cols[0].nullable && !cols[1].primary_key && cols[1].nullable);
+    assert_eq!(cols[1].data_type, "decimal(10,2)");
+
+    let page = run_all(&db, "SELECT * FROM dbcraft_t").await.unwrap();
+    let row = &page.rows[0];
+    let text = |i: usize| row[i].as_deref().unwrap();
+    assert_eq!([text(0), text(1), text(2), text(5), text(6)], ["1", "12.50", "2026-01-02 03:04:05", "b", "สมชาย"]);
+    assert!(text(3).contains("\"k\""));
+    assert!(text(4).starts_with('<'), "non-UTF-8 bytes shown as a type marker: {}", text(4));
+
+    // Edits round-trip quotes and backslashes exactly (backslash escapes are on by default).
+    let key = vec![("id".to_string(), Some("1".to_string()))];
+    let tricky = r"it's a \path\ with \' and \\";
+    let sql = update_sql(&db, &schema, "dbcraft_t", "name", Some(tricky), &key).unwrap();
+    assert!(sql.starts_with(&format!("UPDATE `{schema}`.`dbcraft_t` SET `name` = ")), "{sql}");
+    assert_eq!(run_all(&db, &sql).await.unwrap().rows_affected, 1);
+    assert_eq!(count(&db, "SELECT name FROM dbcraft_t").await, tricky);
+    let page = run_all(&db, &db.select_page_sql(&schema, "dbcraft_t", &["id".into()], 10, 0)).await.unwrap();
+    assert_eq!(page.rows.len(), 1);
+
+    // A script runs every statement and counts the affected rows; an empty SELECT keeps its header.
+    let script = run_all(&db, "UPDATE dbcraft_t SET amount = 1; UPDATE dbcraft_t SET amount = 2").await.unwrap();
+    assert_eq!(script.rows_affected, 2);
+    let empty = run_all(&db, "SELECT id, name FROM dbcraft_t WHERE id < 0").await.unwrap();
+    assert_eq!(empty.columns.len(), 2);
+    assert!(run_all(&db, "SELECT * FROM no_such_table").await.unwrap_err().contains("no_such_table"));
+
+    // Cancel stops a long statement, also when every pooled connection (max 5) is busy.
+    let mut cursors = Vec::new();
+    for _ in 0..5 {
+        cursors.push(db.query(MYSQL_SLOW).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = std::time::Instant::now();
+    for c in &cursors {
+        c.canceller().cancel().await.unwrap();
+    }
+    for c in &mut cursors {
+        assert!(c.fetch(1).await.unwrap_err().contains("interrupted"));
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+    drop(cursors);
+    assert_eq!(count(&db, "SELECT 1").await, "1", "connections are usable after a cancel");
+    run_all(&db, "DROP TABLE dbcraft_t").await.unwrap();
+}
+
+#[tokio::test]
+async fn mysql_session_survives_errors_and_cancels() {
+    let Some(db) = mysql_db().await else { return };
+    run_all(&db, "DROP TABLE IF EXISTS dbcraft_tx; CREATE TABLE dbcraft_tx (n int) ENGINE=InnoDB").await.unwrap();
+    let s = db.session().await.unwrap();
+
+    session_rows(s.as_ref(), "INSERT INTO dbcraft_tx VALUES (1)").await.unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM dbcraft_tx").await, "0", "uncommitted rows are invisible to the pool");
+    assert!(session_rows(s.as_ref(), "INSERT INTO nope VALUES (1)").await.is_err());
+    let mut cur = s.query(MYSQL_SLOW).await.unwrap();
+    let cancel = cur.canceller();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        cancel.cancel().await.unwrap();
+    });
+    assert!(cur.fetch(1).await.unwrap_err().contains("interrupted"));
+    drop(cur);
+    session_rows(s.as_ref(), "INSERT INTO dbcraft_tx VALUES (2)").await.unwrap();
+    s.commit().await.unwrap();
+    assert_eq!(count(&db, "SELECT CAST(group_concat(n ORDER BY n) AS CHAR) FROM dbcraft_tx").await, "1,2");
+
+    session_rows(s.as_ref(), "DELETE FROM dbcraft_tx").await.unwrap();
+    s.rollback().await.unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM dbcraft_tx").await, "2");
+
+    session_rows(s.as_ref(), "INSERT INTO dbcraft_tx VALUES (3)").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), db.close()).await.expect("pool closed despite an open session");
+    s.close().await;
+    drop(s);
+    let db = mysql_db().await.unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM dbcraft_tx").await, "2", "closing a session discards its work");
+    run_all(&db, "DROP TABLE dbcraft_tx").await.unwrap();
+}

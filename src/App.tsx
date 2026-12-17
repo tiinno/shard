@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { KEYS } from "./keys";
-import { api, ConnConfig } from "./api";
+import { api, ConnConfig, where } from "./api";
 import { BackupDialog, RestoreDialog } from "./Backup";
 import { ENV_LABEL, EnvTag } from "./env";
 import { ConnectionDialog, ConnectionTree } from "./Sidebar";
@@ -113,7 +113,7 @@ export default function App() {
         <span className="brand">Shard</span>
         <span className="sep" />
         {current ? (
-          <span className="conn-chip" title={current.kind === "postgres" ? current.url : current.path}>
+          <span className="conn-chip" title={where(current)}>
             <EnvTag env={current.env} badge={false} />
             {current.name}
             {current.env && <span className={`badge env-${current.env}`}>{ENV_LABEL[current.env]}</span>}

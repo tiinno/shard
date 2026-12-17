@@ -293,6 +293,7 @@ async fn backup(app: State<'_, App>, id: String, path: String, selection: Select
         let mut summary = match &conf.target {
             Target::Postgres { url } => backup::pg::dump(&store::pg_options(url, app.store.password(&id)?)?, &selection, &mut out, &j).await?,
             Target::Sqlite { path } => backup::sqlite::dump(path, &selection, &mut out, &j).await?,
+            Target::Mysql { url } => backup::mysql::dump(&store::mysql_options(url, app.store.password(&id)?)?, &selection, &mut out, &j).await?,
         };
         summary.bytes = out.finish()?;
         Ok(summary)
@@ -328,17 +329,20 @@ async fn restore(app: State<'_, App>, id: String, path: String, mode: Mode, add:
             };
             restore::sqlite(&target, file, &mode, &j).await
         }
+        Target::Mysql { url } => restore::mysql(&store::mysql_options(url, password.clone())?, file, &mode, &j).await,
     };
     app.jobs.lock().unwrap().remove(&job);
     let summary = r?;
     let added = match (&mode, add) {
         (Mode::New { name }, true) => {
+            let renamed = |url: &str| -> Result<String> {
+                let mut u = url::Url::parse(url).map_err(|e| e.to_string())?;
+                u.set_path(&format!("/{}", name.trim()));
+                Ok(u.into())
+            };
             let (target, label) = match &conf.target {
-                Target::Postgres { url } => {
-                    let mut u = url::Url::parse(url).map_err(|e| e.to_string())?;
-                    u.set_path(&format!("/{}", name.trim()));
-                    (Target::Postgres { url: u.into() }, name.trim().to_owned())
-                }
+                Target::Postgres { url } => (Target::Postgres { url: renamed(url)? }, name.trim().to_owned()),
+                Target::Mysql { url } => (Target::Mysql { url: renamed(url)? }, name.trim().to_owned()),
                 Target::Sqlite { .. } => (Target::Sqlite { path: name.clone() }, store::default_name(&Target::Sqlite { path: name.clone() })),
             };
             Some(app.store.add(format!("{} · {label}", conf.name), conf.env.clone(), target, password)?)

@@ -8,12 +8,15 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use sqlx::Connection;
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 
 use serde::{Deserialize, Serialize};
 
 use crate::driver::Result;
+use crate::driver::native::ServerCancel;
 
+pub mod mysql;
 pub mod pg;
 pub mod restore;
 pub mod split;
@@ -79,8 +82,8 @@ pub struct Job {
     pub cancelled: AtomicBool,
     report: Box<dyn Fn(Progress) + Send + Sync>,
     last: AtomicU64,
-    /// The Postgres backend doing the work, so cancel can interrupt a running statement.
-    server: Mutex<Option<(PgConnectOptions, i32)>>,
+    /// The server connection doing the work, so cancel can interrupt a running statement.
+    server: Mutex<Option<ServerCancel>>,
 }
 
 impl Job {
@@ -88,16 +91,13 @@ impl Job {
         Self { cancelled: AtomicBool::new(false), report: Box::new(report), last: AtomicU64::new(u64::MAX), server: Mutex::new(None) }
     }
 
-    /// Stop at the next check, and interrupt a running Postgres statement (a lock wait,
-    /// a long COPY or CREATE INDEX) with pg_cancel_backend.
+    /// Stop at the next check, and interrupt a running statement (a lock wait, a long COPY,
+    /// CREATE INDEX or SELECT) on the server.
     pub async fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
         let server = self.server.lock().unwrap().clone();
-        if let Some((opts, pid)) = server {
-            if let Ok(mut c) = PgConnection::connect_with(&opts).await {
-                let _ = sqlx::query("SELECT pg_cancel_backend($1)").bind(pid).execute(&mut c).await;
-                let _ = c.close().await;
-            }
+        if let Some(s) = server {
+            let _ = s.send().await;
         }
     }
 
@@ -138,8 +138,24 @@ pub async fn pg_connect(opts: &PgConnectOptions, job: &Job) -> Result<PgConnecti
     .fetch_one(&mut c)
     .await
     .map_err(|e| e.to_string())?;
-    *job.server.lock().unwrap() = Some((opts.clone(), pid));
+    *job.server.lock().unwrap() = Some(ServerCancel::Postgres(opts.clone(), pid));
     Ok(c)
+}
+
+/// A MySQL connection of the job's own, registered for cancel. The session keeps the server's
+/// settings except those a dump depends on: UTC timestamps and utf8mb4.
+pub async fn mysql_connect(opts: &MySqlConnectOptions, job: &Job) -> Result<MySqlConnection> {
+    let opts = crate::driver::mysql::options(opts.clone());
+    let mut c = MySqlConnection::connect_with(&opts).await.map_err(|e| e.to_string())?;
+    sqlx::Executor::execute(&mut c, "SET time_zone = '+00:00'").await.map_err(|e| e.to_string())?;
+    let id: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()").fetch_one(&mut c).await.map_err(|e| e.to_string())?;
+    *job.server.lock().unwrap() = Some(ServerCancel::MySql(opts, id));
+    Ok(c)
+}
+
+pub async fn mysql_close(c: MySqlConnection, job: &Job) {
+    job.server.lock().unwrap().take();
+    let _ = c.close().await;
 }
 
 /// Close a connection from `pg_connect`; its pid may serve someone else afterwards.

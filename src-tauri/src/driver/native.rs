@@ -27,9 +27,34 @@ pub enum ServerCancel {
     /// Postgres: `pg_cancel_backend(pid)` over a fresh connection, so cancelling still works
     /// when every pooled connection is busy running the queries to stop.
     Postgres(sqlx::postgres::PgConnectOptions, i32),
+    /// MySQL/MariaDB: `KILL QUERY <connection id>` over a fresh connection, for the same reason.
+    MySql(sqlx::mysql::MySqlConnectOptions, u64),
     /// shortcut: SQLite has no out-of-band cancel through sqlx, so we only abort the task;
     /// that stops between rows but not inside one long step. Upgrade via sqlite3_interrupt.
     None,
+}
+
+impl ServerCancel {
+    /// Ask the server to stop the statement; false if it says nothing was stopped.
+    pub async fn send(&self) -> Result<bool> {
+        use sqlx::{Connection, Executor};
+        let fail = |e: sqlx::Error| format!("cancel failed: {e}");
+        match self {
+            ServerCancel::Postgres(opts, pid) => {
+                let mut conn = sqlx::PgConnection::connect_with(opts).await.map_err(fail)?;
+                let sent: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)").bind(pid).fetch_one(&mut conn).await.map_err(fail)?;
+                let _ = conn.close().await;
+                Ok(sent)
+            }
+            ServerCancel::MySql(opts, id) => {
+                let mut conn = sqlx::MySqlConnection::connect_with(opts).await.map_err(fail)?;
+                conn.execute(format!("KILL QUERY {id}").as_str()).await.map_err(fail)?;
+                let _ = conn.close().await;
+                Ok(true)
+            }
+            ServerCancel::None => Ok(false),
+        }
+    }
 }
 
 pub struct NativeCursor {
@@ -293,18 +318,11 @@ impl Cancel for NativeCancel {
             return Ok(());
         }
         match &self.server {
-            // The statement then fails with "canceling statement due to user request" and the
-            // task ends cleanly, leaving the connection in a usable state.
-            ServerCancel::Postgres(opts, pid) => {
-                use sqlx::Connection;
-                let mut conn = sqlx::PgConnection::connect_with(opts).await.map_err(|e| format!("cancel failed: {e}"))?;
-                let sent: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
-                    .bind(pid)
-                    .fetch_one(&mut conn)
-                    .await
-                    .map_err(|e| format!("cancel failed: {e}"))?;
-                let _ = conn.close().await;
-                if !sent && !self.task.is_finished() {
+            // The statement then fails ("canceling statement due to user request" on Postgres,
+            // "Query execution was interrupted" on MySQL) and the task ends cleanly, leaving the
+            // connection and any open transaction usable.
+            server @ (ServerCancel::Postgres(..) | ServerCancel::MySql(..)) => {
+                if !server.send().await? && !self.task.is_finished() {
                     return Err("cancel failed: server did not accept the request".into());
                 }
             }

@@ -298,3 +298,121 @@ async fn postgres_restores_pg_dump_plain_file() {
     assert!(s.warnings.iter().any(|w| w.contains("psql command")), "{:?}", s.warnings);
     admin.close().await.unwrap();
 }
+
+/// Needs a throwaway MySQL or MariaDB server: DBCRAFT_MYSQL_URL=mysql://root:pw@127.0.0.1:3306/shop
+#[tokio::test]
+async fn mysql_round_trip() {
+    let Ok(url) = std::env::var("DBCRAFT_MYSQL_URL") else { return };
+    use sqlx::{Connection, Executor};
+    let base: sqlx::mysql::MySqlConnectOptions = url.parse().unwrap();
+    let mut admin = sqlx::mysql::MySqlConnection::connect_with(&base).await.unwrap();
+    for db in ["dbcraft_my_src", "dbcraft_my_dst", "dbcraft_my_bad"] {
+        admin.execute(format!("DROP DATABASE IF EXISTS {db}").as_str()).await.unwrap();
+    }
+    admin.execute("CREATE DATABASE dbcraft_my_src CHARACTER SET utf8mb4").await.unwrap();
+    let src = base.clone().database("dbcraft_my_src");
+    let mut c = sqlx::mysql::MySqlConnection::connect_with(&src).await.unwrap();
+    for stmt in [
+        "CREATE TABLE parent (id int AUTO_INCREMENT PRIMARY KEY, name varchar(50) NOT NULL) AUTO_INCREMENT = 1",
+        r"CREATE TABLE `odd``name` (
+            id int AUTO_INCREMENT PRIMARY KEY,
+            parent_id int, s text, b varbinary(10), empty_b varbinary(10), f double, d decimal(12,4),
+            at datetime(3), ts timestamp NULL, j json, e enum('x','y'), st set('a','b'), bits bit(4), p point,
+            doubled int GENERATED ALWAYS AS (parent_id * 2) VIRTUAL,
+            FOREIGN KEY (parent_id) REFERENCES parent(id)
+         )",
+        "CREATE TABLE counter (n int) ",
+        "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_AUTO_VALUE_ON_ZERO')",
+        "INSERT INTO parent (id, name) VALUES (0, 'zero id'), (1, 'one'), (2, 'two')",
+        r#"INSERT INTO `odd``name` (parent_id, s, b, empty_b, f, d, at, ts, j, e, st, bits, p) VALUES
+            (1, 'quote '' backslash \\ newline \n tab \t nul \0 ctrl-z \Z ไทย 😀', x'00ff27', x'', 0.1, 12345678.1234,
+             '2026-01-02 03:04:05.678', '2026-06-01 12:00:00', '{"k": [1, "two"]}', 'y', 'a,b', b'1010', POINT(1.5, 2)),
+            (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"#,
+        "CREATE VIEW v1 AS SELECT id, name FROM parent WHERE id > 0",
+        "CREATE VIEW v0 AS SELECT count(*) AS n FROM v1",
+        "CREATE TRIGGER parent_bi BEFORE INSERT ON parent FOR EACH ROW BEGIN
+           IF NEW.name = '' THEN SET NEW.name = 'unnamed'; END IF;
+           INSERT INTO counter VALUES (1);
+         END",
+        "CREATE FUNCTION twice(x int) RETURNS int DETERMINISTIC RETURN x * 2",
+        "CREATE PROCEDURE bump() BEGIN DECLARE i int DEFAULT 0; WHILE i < 2 DO SET i = i + 1; END WHILE; SELECT i; END",
+    ] {
+        c.execute(stmt).await.unwrap_or_else(|e| panic!("{e}\n{stmt}"));
+    }
+
+    // Back up, restore under a new name, back up again: the two dumps must match.
+    let dump1 = temp("my1.sql");
+    let mut out = Output::create(&dump1).unwrap();
+    let summary = mysql::dump(&src, &all(&["dbcraft_my_src"]), &mut out, &job()).await.unwrap();
+    out.finish().unwrap();
+    assert!(summary.warnings.is_empty(), "{:?}", summary.warnings);
+    let text = std::fs::read_to_string(&dump1).unwrap();
+    assert!(!text.contains("DEFINER="), "definers are left out");
+    assert!(!text.contains("`dbcraft_my_src`.`"), "views use unqualified names");
+    let r = restore::mysql(&base, &dump1, &Mode::New { name: "dbcraft_my_dst".into() }, &job()).await.unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let dst = base.clone().database("dbcraft_my_dst");
+    let dump2 = temp("my2.sql");
+    let mut out = Output::create(&dump2).unwrap();
+    mysql::dump(&dst, &all(&["dbcraft_my_dst"]), &mut out, &job()).await.unwrap();
+    out.finish().unwrap();
+    let strip = |p: &Path| {
+        std::fs::read_to_string(p)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with("-- db-craft-dump") && !l.starts_with("-- Database ") && !l.starts_with("USE ") && !l.starts_with("CREATE DATABASE "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(strip(&dump1), strip(&dump2));
+
+    // The restored copy behaves: trigger, function, procedure, generated column, zero id, counter.
+    let mut d = sqlx::mysql::MySqlConnection::connect_with(&dst).await.unwrap();
+    let one = |sql: &'static str| sqlx::query_scalar::<_, String>(sql);
+    assert_eq!(one("SELECT CAST(twice(21) AS CHAR)").fetch_one(&mut d).await.unwrap(), "42");
+    d.execute("INSERT INTO parent (name) VALUES ('')").await.unwrap();
+    assert_eq!(one("SELECT CAST(group_concat(id, ':', name ORDER BY id) AS CHAR) FROM parent").fetch_one(&mut d).await.unwrap(), "0:zero id,1:one,2:two,3:unnamed");
+    assert_eq!(one("SELECT CAST(n AS CHAR) FROM v0").fetch_one(&mut d).await.unwrap(), "3");
+    assert_eq!(
+        one(r"SELECT CAST(CONCAT_WS('|', HEX(s), HEX(b), HEX(empty_b), doubled, bits + 0, ST_AsText(p)) AS CHAR) FROM `odd``name` WHERE id = 1")
+            .fetch_one(&mut d)
+            .await
+            .unwrap(),
+        one(r"SELECT CAST(CONCAT_WS('|', HEX(s), HEX(b), HEX(empty_b), doubled, bits + 0, ST_AsText(p)) AS CHAR) FROM dbcraft_my_src.`odd``name` WHERE id = 1")
+            .fetch_one(&mut c)
+            .await
+            .unwrap()
+    );
+    sqlx::Executor::execute(&mut d, "CALL bump()").await.unwrap();
+
+    // Replace is refused; a failing restore into a new database leaves no database behind.
+    assert!(restore::mysql(&dst, &dump1, &Mode::Replace, &job()).await.unwrap_err().contains("not available"));
+    let bad = temp("bad-my.sql");
+    std::fs::write(&bad, "CREATE TABLE t (a int);\nINSERT INTO t VALUES (1);\nINSERT INTO nope VALUES (1);\n").unwrap();
+    let e = restore::mysql(&base, &bad, &Mode::New { name: "dbcraft_my_bad".into() }, &job()).await.unwrap_err();
+    assert!(e.starts_with("line 3:"), "{e}");
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = 'dbcraft_my_bad'")
+        .fetch_one(&mut admin)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+
+    // A mysqldump-style file restores too: executable comments, DEFINER, DELIMITER.
+    let md = temp("mysqldump.sql");
+    std::fs::write(
+        &md,
+        "/*!40101 SET NAMES utf8mb4 */;\n/*!40103 SET TIME_ZONE='+00:00' */;\nCREATE TABLE m (a int);\n\
+         /*!50001 CREATE ALGORITHM=UNDEFINED */\n/*!50013 DEFINER=`nobody`@`%` SQL SECURITY DEFINER */\n/*!50001 VIEW `mv` AS select `a` from `m` */;\n\
+         DELIMITER ;;\n/*!50003 CREATE*/ /*!50017 DEFINER=`nobody`@`%`*/ /*!50003 TRIGGER m_bi BEFORE INSERT ON m FOR EACH ROW BEGIN SET NEW.a = NEW.a + 1; END */;;\nDELIMITER ;\n\
+         INSERT INTO m VALUES (1);\n",
+    )
+    .unwrap();
+    restore::mysql(&dst, &md, &Mode::Into, &job()).await.unwrap();
+    assert_eq!(one("SELECT CAST(a AS CHAR) FROM mv").fetch_one(&mut d).await.unwrap(), "2");
+
+    let _ = d.close().await;
+    let _ = c.close().await;
+    for db in ["dbcraft_my_src", "dbcraft_my_dst"] {
+        admin.execute(format!("DROP DATABASE {db}").as_str()).await.unwrap();
+    }
+}

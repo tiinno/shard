@@ -9,6 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Serialize;
 
+pub mod mysql;
 pub mod native;
 pub mod postgres;
 pub mod sqlite;

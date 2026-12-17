@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use sqlx::mysql::MySqlConnectOptions;
 use sqlx::postgres::PgConnectOptions;
 
-use crate::driver::{Driver, Result, postgres::Postgres, sqlite::Sqlite};
+use crate::driver::{Driver, Result, mysql::MySql, postgres::Postgres, sqlite::Sqlite};
 
 const KEYCHAIN_SERVICE: &str = "dev.dbcraft.app";
 
@@ -15,6 +16,8 @@ const KEYCHAIN_SERVICE: &str = "dev.dbcraft.app";
 pub enum Target {
     /// URL without a password, e.g. postgres://user@host:5432/db?sslmode=prefer
     Postgres { url: String },
+    /// MySQL or MariaDB; URL without a password, e.g. mysql://user@host:3306/db
+    Mysql { url: String },
     Sqlite { path: String },
 }
 
@@ -135,12 +138,16 @@ fn name_or_default(name: &str, target: &Target) -> String {
     }
 }
 
-/// "user@host/db" for Postgres, the file name for SQLite; built from the sanitized target.
+/// "user@host/db" for Postgres and MySQL, the file name for SQLite; built from the sanitized target.
 pub fn default_name(target: &Target) -> String {
     match target {
         Target::Postgres { url } => match url::Url::parse(url) {
             Ok(u) => format!("{}@{}{}", u.username(), u.host_str().unwrap_or("?"), u.path()),
             Err(_) => "postgres".into(),
+        },
+        Target::Mysql { url } => match url::Url::parse(url) {
+            Ok(u) => format!("{}@{}{}", u.username(), u.host_str().unwrap_or("?"), u.path()),
+            Err(_) => "mysql".into(),
         },
         Target::Sqlite { path } => std::path::Path::new(path)
             .file_name()
@@ -153,12 +160,17 @@ fn keychain(id: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(KEYCHAIN_SERVICE, id).map_err(|e| e.to_string())
 }
 
-/// Move any password embedded in a Postgres URL (`user:pass@` or `?password=`) out of it,
+/// Move any password embedded in a Postgres or MySQL URL (`user:pass@` or `?password=`) out of it,
 /// so it never reaches disk. An explicit `password` wins, then userinfo, then the query.
 pub fn split_password(target: Target, password: Option<String>) -> Result<(Target, Option<String>)> {
     let password = password.filter(|p| !p.is_empty());
+    let rebuild: fn(String) -> Target = match &target {
+        Target::Postgres { .. } => |url| Target::Postgres { url },
+        Target::Mysql { .. } => |url| Target::Mysql { url },
+        Target::Sqlite { .. } => return Ok((target, password)),
+    };
     match target {
-        Target::Postgres { url } => {
+        Target::Postgres { url } | Target::Mysql { url } => {
             let mut parsed = url::Url::parse(url.trim()).map_err(|e| format!("invalid URL: {e}"))?;
             let in_userinfo = parsed
                 .password()
@@ -173,7 +185,7 @@ pub fn split_password(target: Target, password: Option<String>) -> Result<(Targe
                 }
             }
             let in_query = in_query.into_iter().map(|(_, v)| v).find(|v| !v.is_empty());
-            Ok((Target::Postgres { url: parsed.into() }, password.or(in_userinfo).or(in_query)))
+            Ok((rebuild(parsed.into()), password.or(in_userinfo).or(in_query)))
         }
         t => Ok((t, password)),
     }
@@ -187,9 +199,18 @@ pub fn pg_options(url: &str, password: Option<String>) -> Result<PgConnectOption
     Ok(opts.application_name("Shard"))
 }
 
+pub fn mysql_options(url: &str, password: Option<String>) -> Result<MySqlConnectOptions> {
+    let mut opts: MySqlConnectOptions = url.parse().map_err(|e: sqlx::Error| e.to_string())?;
+    if let Some(pw) = password {
+        opts = opts.password(&pw);
+    }
+    Ok(opts)
+}
+
 pub async fn open(target: &Target, password: Option<String>) -> Result<Arc<dyn Driver>> {
     Ok(match target {
         Target::Postgres { url } => Arc::new(Postgres::connect(pg_options(url, password)?).await?),
+        Target::Mysql { url } => Arc::new(MySql::connect(mysql_options(url, password)?).await?),
         Target::Sqlite { path } => Arc::new(Sqlite::open_file(path).await?),
     })
 }
@@ -197,6 +218,14 @@ pub async fn open(target: &Target, password: Option<String>) -> Result<Arc<dyn D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strips_password_from_mysql_url() {
+        let (t, pw) = split_password(Target::Mysql { url: "mysql://root:p%40ss@db:3306/shop?ssl-mode=required".into() }, None).unwrap();
+        assert!(matches!(t, Target::Mysql { ref url } if url == "mysql://root@db:3306/shop?ssl-mode=required"));
+        assert_eq!(pw.as_deref(), Some("p@ss"));
+        assert_eq!(default_name(&t), "root@db/shop");
+    }
 
     #[test]
     fn strips_password_from_postgres_url() {

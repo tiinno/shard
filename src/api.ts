@@ -4,7 +4,9 @@ export type Column = { name: string; type_name: string };
 export type ColumnInfo = { name: string; data_type: string; nullable: boolean; primary_key: boolean };
 export type Row = (string | null)[];
 export type Page = { columns: Column[]; rows: Row[]; done: boolean; rows_affected: number };
-export type Target = { kind: "postgres"; url: string } | { kind: "sqlite"; path: string };
+export type Target = { kind: "postgres" | "mysql"; url: string } | { kind: "sqlite"; path: string };
+/** The URL or file a connection points at. */
+export const where = (t: Target) => ("url" in t ? t.url : t.path);
 export type Env = "dev" | "staging" | "prod";
 export type ConnConfig = { id: string; name: string; env?: Env } & Target;
 

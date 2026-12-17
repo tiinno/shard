@@ -11,7 +11,7 @@ const CONTENT: { value: Content; label: string; hint: string }[] = [
 
 const size = (n: number) => (n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1 << 20)).toFixed(1)} MB`);
 const base = (path: string) => path.split(/[\\/]/).pop() ?? path;
-const dbName = (c: ConnConfig) => (c.kind === "postgres" ? decodeURIComponent(new URL(c.url).pathname.slice(1)) || "postgres" : base(c.path));
+const dbName = (c: ConnConfig) => ("url" in c ? decodeURIComponent(new URL(c.url).pathname.slice(1)) || c.kind : base(c.path));
 const stamp = (d = new Date()) => {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
@@ -91,7 +91,9 @@ export function BackupDialog({ conn, onClose }: { conn: ConnConfig; onClose: () 
       (all) => {
         const s = conn.kind === "sqlite" ? all.filter((x) => x === "main") : all;
         setSchemas(s);
-        setChecked(new Set(s));
+        // MySQL lists every database on the server; start from the one the connection is for.
+        const own = conn.kind === "mysql" && s.includes(dbName(conn)) ? [dbName(conn)] : s;
+        setChecked(new Set(own));
       },
       (e) => (setSchemas([]), setError(String(e))),
     );
@@ -155,8 +157,8 @@ export function BackupDialog({ conn, onClose }: { conn: ConnConfig; onClose: () 
       </fieldset>
       <fieldset>
         <legend>
-          {conn.kind === "postgres" ? "Schemas and tables" : "Tables"}
-          {conn.kind === "postgres" && (schemas?.length ?? 0) > 1 && allOrNone(() => {
+          {{ postgres: "Schemas and tables", mysql: "Databases and tables", sqlite: "Tables" }[conn.kind]}
+          {conn.kind !== "sqlite" && (schemas?.length ?? 0) > 1 && allOrNone(() => {
             // All means every table too: a schema narrowed to none would stay out of the backup.
             setChecked(new Set(schemas));
             setPicked(Object.fromEntries(Object.entries(picked).filter(([, t]) => t.size > 0)));
@@ -168,7 +170,7 @@ export function BackupDialog({ conn, onClose }: { conn: ConnConfig; onClose: () 
           {schemas?.map((s) => (
             <li key={s}>
               <div className="pick-row">
-                {conn.kind === "postgres" ? (
+                {conn.kind !== "sqlite" ? (
                   <label className="check">
                     <input type="checkbox" checked={checked.has(s)} disabled={busy} onChange={() => toggleSchema(s)} /> {s}
                   </label>
@@ -201,7 +203,12 @@ export function BackupDialog({ conn, onClose }: { conn: ConnConfig; onClose: () 
           ))}
         </ul>
         <span className="muted small">
-          Saved as a plain .sql file. Postgres data uses COPY blocks, so psql can load it too. Owners and grants are not included.
+          Saved as a plain .sql file.{" "}
+          {{
+            postgres: "Data uses COPY blocks, so psql can load it too. Owners and grants are not included.",
+            mysql: "The mysql client can load it too. Definers, grants and events are not included.",
+            sqlite: "The sqlite3 shell can load it too.",
+          }[conn.kind]}
         </span>
       </fieldset>
       <JobStatus run={run} />
@@ -234,7 +241,7 @@ export function RestoreDialog(props: {
   const [file, setFile] = useState<string>();
   const [header, setHeader] = useState<BackupHeader | null>();
   const [mode, setMode] = useState<RestoreMode["mode"]>("new");
-  const [name, setName] = useState(conn.kind === "postgres" ? `${dbName(conn)}_restored` : "");
+  const [name, setName] = useState(conn.kind !== "sqlite" ? `${dbName(conn)}_restored` : "");
   const [add, setAdd] = useState(true);
   const [typed, setTyped] = useState("");
   const { run, start, cancel, busy } = useJob();
@@ -249,7 +256,8 @@ export function RestoreDialog(props: {
     if (h?.content === "data_only") setMode("into");
   };
   const wrongKind = header && header.dialect !== conn.kind;
-  const canReplace = !!header && header.whole && header.content !== "data_only";
+  // MySQL cannot roll back DDL, so a failed replace would lose the original.
+  const canReplace = conn.kind !== "mysql" && !!header && header.whole && header.content !== "data_only";
   const prodOk = mode !== "replace" || conn.env !== "prod" || typed === db;
   const ready = !!file && !wrongKind && (mode !== "new" || name.trim() !== "") && (mode !== "replace" || canReplace) && prodOk;
 
@@ -263,15 +271,15 @@ export function RestoreDialog(props: {
     start(async (job, on) => {
       const { summary, added } = await api.restore(conn.id, file!, m, add, job, on);
       props.onDone(added);
-      const where = mode === "new" ? `new ${conn.kind === "postgres" ? "database" : "file"} "${conn.kind === "postgres" ? name : base(name)}"` : `"${db}"`;
+      const where = mode === "new" ? `new ${conn.kind !== "sqlite" ? "database" : "file"} "${conn.kind !== "sqlite" ? name : base(name)}"` : `"${db}"`;
       return { summary, message: `Restored into ${where}${added ? `, added to connections as "${added.name}"` : ""}` };
     });
   };
 
   const modes: { value: RestoreMode["mode"]; label: string; hint: string; disabled?: boolean }[] = [
-    { value: "new", label: conn.kind === "postgres" ? "New database" : "New file", hint: "safest" },
+    { value: "new", label: conn.kind !== "sqlite" ? "New database" : "New file", hint: "safest" },
     { value: "into", label: `Run into ${db}`, hint: "adds to what is there" },
-    { value: "replace", label: `Replace ${db}`, hint: canReplace ? "drops first" : "needs a full Shard backup", disabled: !canReplace },
+    { value: "replace", label: `Replace ${db}`, hint: conn.kind === "mysql" ? "not for MySQL" : canReplace ? "drops first" : "needs a full Shard backup", disabled: !canReplace },
   ];
 
   return (
@@ -289,8 +297,8 @@ export function RestoreDialog(props: {
             {header
               ? wrongKind
                 ? `This is a ${header.dialect} backup; restore it into a ${header.dialect} connection.`
-                : `Shard backup · ${header.dialect === "postgres" ? `schemas ${header.schemas.join(", ")} · ` : ""}${CONTENT_LABEL[header.content]}${header.whole ? "" : " · picked tables"}`
-              : "SQL script (pg_dump plain format and sqlite3 .dump work too)"}
+                : `Shard backup · ${header.dialect === "sqlite" ? "" : `${header.dialect === "mysql" ? "databases" : "schemas"} ${header.schemas.join(", ")} · `}${CONTENT_LABEL[header.content]}${header.whole ? "" : " · picked tables"}`
+              : "SQL script (pg_dump plain format, mysqldump and sqlite3 .dump work too)"}
           </span>
         )}
       </label>
@@ -312,7 +320,7 @@ export function RestoreDialog(props: {
         </div>
       </fieldset>
       {mode === "new" &&
-        (conn.kind === "postgres" ? (
+        (conn.kind !== "sqlite" ? (
           <label>
             Database name <span className="muted">· created on the same server</span>
             <input className="mono" value={name} disabled={busy} onChange={(e) => setName(e.target.value)} />
@@ -341,7 +349,11 @@ export function RestoreDialog(props: {
           <input className="mono" value={typed} disabled={busy} onChange={(e) => setTyped(e.target.value)} />
         </label>
       )}
-      <span className="muted small">The whole file runs in one transaction: if any statement fails or you cancel, nothing changes.</span>
+      <span className="muted small">
+        {conn.kind === "mysql"
+          ? "MySQL saves each statement as it runs. If a restore into a new database fails or you cancel, that database is dropped; run into an existing one, what already ran stays."
+          : "The whole file runs in one transaction: if any statement fails or you cancel, nothing changes."}
+      </span>
       <JobStatus run={run} />
       <div className="actions">
         {busy ? (

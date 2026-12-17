@@ -1,10 +1,13 @@
-//! Run a SQL script (Shard dump, pg_dump plain file, sqlite3 `.dump`) inside one
-//! transaction, so a failed or cancelled restore changes nothing.
+//! Run a SQL script (Shard dump, pg_dump plain file, sqlite3 `.dump`, mysqldump output).
+//! Postgres and SQLite run it inside one transaction, so a failed or cancelled restore changes
+//! nothing. MySQL commits every CREATE at once, so it only restores into a new database, which
+//! is dropped again on failure, or into an existing one, where a failure leaves what ran.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Connection};
@@ -20,7 +23,7 @@ fn err(e: sqlx::Error) -> String {
 #[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum Mode {
-    /// Postgres: a database of this name on the same server. SQLite: a new file at this path.
+    /// Postgres, MySQL: a database of this name on the same server. SQLite: a new file at this path.
     New { name: String },
     /// Run the script against the connection's own database, keeping what is there.
     Into,
@@ -82,6 +85,7 @@ struct Skipped {
     transaction: usize,
     ownership: usize,
     schema_props: usize,
+    definers: usize,
 }
 
 impl Skipped {
@@ -95,6 +99,9 @@ impl Skipped {
         }
         if self.schema_props > 0 {
             warnings.push(format!("{} schema owner/grant/comment setting(s) could not be restored after the replace", self.schema_props));
+        }
+        if self.definers > 0 {
+            warnings.push(format!("{} DEFINER clause(s) dropped; views, triggers and routines belong to the restoring user", self.definers));
         }
         if meta > 0 {
             warnings.push(format!("{meta} psql command line(s) (\\connect, ...) skipped"));
@@ -285,6 +292,79 @@ async fn copy_in(c: &mut PgConnection, stmt: &Stmt, split: &mut Splitter<BufRead
             return Ok(());
         }
     }
+}
+
+pub async fn mysql(opts: &MySqlConnectOptions, file: &Path, mode: &Mode, job: &Job) -> Result<Summary> {
+    let header = check_header(file, "mysql", mode)?;
+    match mode {
+        Mode::Replace => Err("replace is not available for MySQL: it cannot roll back a failed restore, so the original \
+                              would be lost. Restore into a new database instead."
+            .into()),
+        Mode::Into => run_mysql(opts, file, false, job).await,
+        Mode::New { name } => {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err("enter a name for the new database".into());
+            }
+            if let Some(h) = header.as_ref().filter(|h| h.schemas.len() > 1) {
+                return Err(format!(
+                    "this backup holds {} databases ({}); restore it into the server with \"Into\" instead",
+                    h.schemas.len(),
+                    h.schemas.join(", ")
+                ));
+            }
+            let mut admin = super::mysql_connect(opts, job).await?;
+            let create = format!("CREATE DATABASE {}", super::mysql::quote_ident(name));
+            sqlx::Executor::execute(&mut admin, create.as_str()).await.map_err(err)?;
+            let r = run_mysql(&opts.clone().database(name), file, true, job).await;
+            if r.is_err() {
+                // Nothing half-restored is left behind.
+                let drop = format!("DROP DATABASE IF EXISTS {}", super::mysql::quote_ident(name));
+                let _ = sqlx::Executor::execute(&mut admin, drop.as_str()).await;
+            }
+            super::mysql_close(admin, job).await;
+            r
+        }
+    }
+}
+
+/// `retarget`: the connection's database is the new one, so the script's own
+/// `CREATE DATABASE` / `USE` lines are skipped.
+async fn run_mysql(opts: &MySqlConnectOptions, file: &Path, retarget: bool, job: &Job) -> Result<Summary> {
+    let mut c = super::mysql_connect(opts, job).await?;
+    let r = run_mysql_on(&mut c, file, retarget, job).await;
+    super::mysql_close(c, job).await;
+    job.outcome(r)
+}
+
+async fn run_mysql_on(c: &mut MySqlConnection, file: &Path, retarget: bool, job: &Job) -> Result<Summary> {
+    let f = std::fs::File::open(file).map_err(|e| e.to_string())?;
+    let size = f.metadata().map_err(|e| e.to_string())?.len();
+    let mut split = Splitter::mysql(BufReader::with_capacity(1 << 20, f));
+    let mut skipped = Skipped::default();
+    while let Some(stmt) = split.next()? {
+        job.check()?;
+        job.progress(split.bytes, size, format!("line {}", stmt.line));
+        if stmt.copy {
+            return Err(failed(&stmt, "COPY is Postgres-only; this file is not a MySQL backup"));
+        }
+        let upper = stmt.sql.to_ascii_uppercase();
+        let mut words = upper.split_whitespace();
+        let first = words.next().unwrap_or("");
+        if retarget && (first == "USE" || (first == "CREATE" && matches!(words.next(), Some("DATABASE" | "SCHEMA")))) {
+            continue;
+        }
+        let sql = match super::mysql::strip_definer(&stmt.sql) {
+            Some(s) if first == "CREATE" || first.starts_with("/*!") => {
+                skipped.definers += 1;
+                s
+            }
+            _ => stmt.sql.clone(),
+        };
+        sqlx::Executor::execute(&mut *c, sql.as_str()).await.map_err(|e| failed(&stmt, e))?;
+    }
+    job.progress(size, size, "done");
+    Ok(skipped.into_summary(split.meta_skipped))
 }
 
 /// `target` is the connection's file (Into, Replace) or the chosen new file (New).

@@ -6,7 +6,7 @@ connections, history and Keychain entries carry over.
 A lightweight DBeaver-style database client: Tauri 2 + Rust (`sqlx`) backend, React +
 CodeMirror + Glide Data Grid frontend. No JVM is loaded.
 
-v1: PostgreSQL and SQLite. You can manage connections (passwords stay in the OS keychain),
+PostgreSQL, MySQL / MariaDB and SQLite. You can manage connections (passwords stay in the OS keychain),
 browse a schema tree, run SQL with streamed results and cancel, and page through table data.
 For tables with a primary key, a cell edit shows the UPDATE before it is applied.
 
@@ -27,6 +27,7 @@ rustc 1.86, install the CLI with `cargo install tauri-cli --version 2.11.5 --loc
 cd src-tauri
 cargo test                                              # SQLite in-memory driver tests
 DBCRAFT_PG_URL=postgres://postgres:pw@localhost:5432/postgres cargo test   # + Postgres smoke test
+DBCRAFT_MYSQL_URL=mysql://root:pw@127.0.0.1:3306/shop cargo test          # + MySQL / MariaDB tests
 cd .. && pnpm test                                      # statement splitter (node --test)
 ```
 
@@ -79,9 +80,9 @@ It is for this Mac only; other Macs still see an unidentified developer. Plain
 ## Layout
 
 - `src-tauri/src/driver/`: the `Driver` / `Cursor` / `Cancel` traits plus the native sqlx
-  drivers (`postgres.rs`, `sqlite.rs`, shared streaming cursor in `native.rs`).
+  drivers (`postgres.rs`, `mysql.rs`, `sqlite.rs`, shared streaming cursor in `native.rs`).
 - `src-tauri/src/store.rs`: saved connections (`connections.json` in the app config dir) and
-  keychain passwords. A password pasted inside a Postgres URL is moved to the keychain.
+  keychain passwords. A password pasted inside a Postgres or MySQL URL is moved to the keychain.
 - `src-tauri/src/lib.rs`: Tauri commands; queries are cursors addressed by id.
 - `src/`: the UI.
 
@@ -89,10 +90,10 @@ It is for this Mac only; other Macs still see an unidentified developer. Plain
 
 Each query runs in its own task on a dedicated pooled connection and sends rows through a
 bounded channel. The UI pulls 500 rows at a time as you scroll, so a large result never loads
-all at once. Cancel calls `pg_cancel_backend` over a fresh connection on Postgres (so it works when the
-pool is busy) and aborts the task on SQLite.
-Values are shown as text: Postgres un-parameterized SQL uses the simple-query protocol (text
-format), so every column type renders without per-type decoders.
+all at once. Cancel calls `pg_cancel_backend` on Postgres and `KILL QUERY` on MySQL, over a fresh connection
+(so it works when the pool is busy), and aborts the task on SQLite.
+Values are shown as text: un-parameterized SQL uses the simple-query protocol on Postgres and the
+text protocol on MySQL, so every column type renders without per-type decoders.
 
 ## Adding a JDBC sidecar later
 
@@ -116,4 +117,10 @@ process lazily the first time a connection of that kind is opened.
   scoping.
 - A multi-statement script shows only its first result set.
 - SQLite cancel stops between rows, not inside one long-running step.
+- MySQL: a "schema" in the tree is a database. Backups are written like `mysqldump --hex-blob`
+  without DEFINER clauses (the restoring user owns views, triggers and routines); events and
+  MariaDB sequences are not included. MySQL cannot roll back DDL, so restore offers a new
+  database (dropped again if the restore fails) or running into an existing one, not replace.
+  Cancelling `SLEEP()` or `BENCHMARK()` makes it return early rather than fail (MySQL behaviour).
+  DDL commits an open transaction implicitly, as it does in any MySQL client.
 - Keychain backends are enabled for macOS and Windows only.

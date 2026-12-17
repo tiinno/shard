@@ -1,6 +1,6 @@
 import { createContext, ReactNode, useContext, useEffect, useState } from "react";
-import { KEYS } from "./keys";
-import { api, ConnConfig, Env, Target } from "./api";
+import { KEYCHAIN, KEYS } from "./keys";
+import { api, ConnConfig, Env, Target, where } from "./api";
 import { EnvTag } from "./env";
 import { Modal } from "./Modal";
 
@@ -233,11 +233,18 @@ function ConnMenu(props: { x: number; y: number; onClose: () => void; items: [st
 
 const ENVS: { value?: Env; label: string }[] = [{ label: "None" }, { value: "dev", label: "Dev" }, { value: "staging", label: "Staging" }, { value: "prod", label: "Prod" }];
 
+const KIND_LABEL: Record<Target["kind"], string> = { postgres: "PostgreSQL", mysql: "MySQL / MariaDB", sqlite: "SQLite" };
+const PLACEHOLDER: Record<Target["kind"], string> = {
+  postgres: "postgres://user@localhost:5432/dbname",
+  mysql: "mysql://user@localhost:3306/dbname",
+  sqlite: "/path/to/database.db",
+};
+
 /** With `conn`, edits that connection in place; `reconnect` says its live connection is now stale. */
 export function ConnectionDialog({ conn, onClose, onSaved }: { conn?: ConnConfig; onClose: () => void; onSaved: (c: ConnConfig, reconnect: boolean) => void }) {
   const [kind, setKind] = useState<Target["kind"]>(conn?.kind ?? "postgres");
   const [name, setName] = useState(conn?.name ?? "");
-  const [location, setLocation] = useState(conn ? (conn.kind === "postgres" ? conn.url : conn.path) : "");
+  const [location, setLocation] = useState(conn ? where(conn) : "");
   const [password, setPassword] = useState("");
   const [env, setEnv] = useState<Env | undefined>(conn?.env);
   const [message, setMessage] = useState("");
@@ -245,7 +252,7 @@ export function ConnectionDialog({ conn, onClose, onSaved }: { conn?: ConnConfig
 
   // Any edit invalidates an earlier test result.
   const edit = <T,>(set: (v: T) => void) => (v: T) => (set(v), setMessage(""));
-  const target = (): Target => (kind === "postgres" ? { kind, url: location } : { kind, path: location });
+  const target = (): Target => (kind === "sqlite" ? { kind, path: location } : { kind, url: location });
   const act = async (f: () => Promise<void>) => {
     setBusy(true);
     setMessage("");
@@ -261,14 +268,13 @@ export function ConnectionDialog({ conn, onClose, onSaved }: { conn?: ConnConfig
   const save = async () => {
     if (!conn) return onSaved(await api.saveConnection(name, env, target(), password), false);
     const saved = await api.updateConnection(conn.id, name, env, target(), password);
-    const where = (c: ConnConfig) => (c.kind === "postgres" ? c.url : c.path);
     onSaved(saved, !!password || where(saved) !== where(conn));
   };
 
   return (
     <Modal title={conn ? `Edit ${conn.name}` : "New connection"} onClose={onClose}>
       <div className="seg" role="radiogroup" aria-label="Database type">
-        {(["postgres", "sqlite"] as const).map((k) => (
+        {(["postgres", "mysql", "sqlite"] as const).map((k) => (
           <button
             key={k}
             role="radio"
@@ -281,29 +287,29 @@ export function ConnectionDialog({ conn, onClose, onSaved }: { conn?: ConnConfig
               setMessage("");
             }}
           >
-            <b>{k === "postgres" ? "PostgreSQL" : "SQLite"}</b> <span className="muted">{k === "postgres" ? "URL" : "local file"}</span>
+            <b>{KIND_LABEL[k]}</b> <span className="muted">{k === "sqlite" ? "local file" : "URL"}</span>
           </button>
         ))}
       </div>
       <label>
-        {kind === "postgres" ? "URL" : "File path"}
+        {kind === "sqlite" ? "File path" : "URL"}
         <input
           autoFocus
           className="mono"
           value={location}
           onChange={(e) => edit(setLocation)(e.target.value)}
-          placeholder={kind === "postgres" ? "postgres://user@localhost:5432/dbname" : "/path/to/database.db"}
+          placeholder={PLACEHOLDER[kind]}
         />
-        {kind === "postgres" && <span className="muted small">A password inside the URL is moved to the Keychain and removed from the URL.</span>}
+        {kind !== "sqlite" && <span className="muted small">A password inside the URL is moved to {KEYCHAIN} and removed from the URL.</span>}
       </label>
       <div className="two">
         <label>
           Name
           <input value={name} onChange={(e) => edit(setName)(e.target.value)} placeholder="from the URL or file name" />
         </label>
-        {kind === "postgres" && (
+        {kind !== "sqlite" && (
           <label>
-            Password <span className="muted">· saved to Keychain</span>
+            Password <span className="muted">· saved to {KEYCHAIN}</span>
             <input type="password" value={password} onChange={(e) => edit(setPassword)(e.target.value)} placeholder={conn ? "unchanged" : undefined} />
           </label>
         )}

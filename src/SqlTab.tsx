@@ -5,11 +5,17 @@ import { keymap } from "@codemirror/view";
 import { Compartment, Prec } from "@codemirror/state";
 import { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { oneDark } from "@codemirror/theme-one-dark";
-import { PostgreSQL, SQLite, SQLNamespace, sql } from "@codemirror/lang-sql";
+import { MySQL, PostgreSQL, SQLDialect, SQLite, SQLNamespace, sql } from "@codemirror/lang-sql";
 import { api, Column, ColumnInfo, ConnConfig, Row } from "./api";
 import { CopyCsvButton, Grid, useCsvRef } from "./Grid";
 import { addHistory, ago, HistoryEntry, loadHistory } from "./history";
 import { statementAt, transactionControl } from "./sqlsplit";
+
+const DIALECT: Record<ConnConfig["kind"], SQLDialect> = { postgres: PostgreSQL, mysql: MySQL, sqlite: SQLite };
+
+/** Unqualified table names resolve here: MySQL's is the database named in the URL. */
+const defaultSchema = (c: ConnConfig) =>
+  c.kind === "postgres" ? "public" : c.kind === "sqlite" ? "main" : decodeURIComponent(new URL(c.url).pathname.slice(1)) || undefined;
 
 const PAGE = 500;
 /** Rows kept in memory per result before auto-loading stops; the user can raise it. */
@@ -247,9 +253,7 @@ export function SqlTab({ conn, active, onPending }: { conn: ConnConfig; active: 
           tables.push(...ts.map((table) => ({ schema: s, table })));
         }
         if (cancelled || !view.current) return;
-        const dialect = conn.kind === "postgres" ? PostgreSQL : SQLite;
-        const defaultSchema = conn.kind === "postgres" ? "public" : "main";
-        const lang = sql({ dialect, schema: ns, defaultSchema });
+        const lang = sql({ dialect: DIALECT[conn.kind], schema: ns, defaultSchema: defaultSchema(conn) });
         view.current.dispatch({
           effects: completion.current.reconfigure([lang, lang.language.data.of({ autocomplete: columnSource })]),
         });
@@ -269,7 +273,7 @@ export function SqlTab({ conn, active, onPending }: { conn: ConnConfig; active: 
       extensions: [
         basicSetup,
         oneDark,
-        completion.current.of(sql({ dialect: conn.kind === "postgres" ? PostgreSQL : SQLite })),
+        completion.current.of(sql({ dialect: DIALECT[conn.kind] })),
         Prec.highest(
           keymap.of([
             { key: "Mod-Enter", run: () => (actions.current.runStatement(), true) },

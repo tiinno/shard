@@ -2,6 +2,8 @@
 //! Knows quotes, `E'..'` escapes, `$tag$` bodies, nested block comments, `BEGIN ... END` bodies
 //! (SQLite triggers, SQL-standard Postgres functions), `COPY ... FROM stdin` data blocks and
 //! psql meta-commands (`\connect`, `\restrict`, ...), which are skipped.
+//! In MySQL mode it follows the mysql client instead: `DELIMITER`, backslash escapes in both
+//! quote kinds, backtick names, `#` comments and executable `/*! ... */` comments (kept).
 
 use std::collections::VecDeque;
 use std::io::BufRead;
@@ -19,9 +21,11 @@ pub struct Stmt {
 
 enum State {
     Normal,
-    Single { escape: bool },
-    Double,
+    /// A string or quoted name ending at `q`; a doubled `q` stays inside.
+    Quote { q: char, escape: bool },
     Bracket,
+    /// MySQL `/*! ... */`: the server runs what is inside, so it stays in the statement.
+    Kept,
     Dollar(String),
     Block(u32),
 }
@@ -29,6 +33,9 @@ enum State {
 pub struct Splitter<R> {
     r: R,
     sqlite: bool,
+    mysql: bool,
+    /// MySQL `DELIMITER` other than `;`.
+    delimiter: Option<String>,
     state: State,
     buf: String,
     start_line: usize,
@@ -51,6 +58,8 @@ impl<R: BufRead> Splitter<R> {
         Self {
             r,
             sqlite,
+            mysql: false,
+            delimiter: None,
             state: State::Normal,
             buf: String::new(),
             start_line: 0,
@@ -62,6 +71,10 @@ impl<R: BufRead> Splitter<R> {
             bytes: 0,
             meta_skipped: 0,
         }
+    }
+
+    pub fn mysql(r: R) -> Self {
+        Self { mysql: true, ..Self::new(r, false) }
     }
 
     fn read_line(&mut self) -> Result<Option<String>> {
@@ -84,6 +97,14 @@ impl<R: BufRead> Splitter<R> {
             if matches!(self.state, State::Normal) && self.buf.trim().is_empty() && line.trim_start().starts_with('\\') {
                 self.meta_skipped += 1;
                 continue;
+            }
+            if self.mysql && matches!(self.state, State::Normal) && self.buf.trim().is_empty() {
+                let t = line.trim();
+                if t.len() > 10 && t[..10].eq_ignore_ascii_case("DELIMITER ") {
+                    let d = t[10..].trim();
+                    self.delimiter = (d != ";").then(|| d.to_owned());
+                    continue;
+                }
             }
             self.feed(&line);
         }
@@ -123,6 +144,10 @@ impl<R: BufRead> Splitter<R> {
 
     /// CREATE [OR REPLACE] [TEMP] TRIGGER/FUNCTION/PROCEDURE may hold `;` inside BEGIN ... END.
     fn has_body(&self) -> bool {
+        // MySQL bodies close IF/LOOP/WHILE with END too; dumps wrap them in DELIMITER instead.
+        if self.mysql {
+            return false;
+        }
         let mut w = self.words.iter().map(String::as_str);
         if w.next() != Some("CREATE") {
             return false;
@@ -151,30 +176,27 @@ impl<R: BufRead> Splitter<R> {
         while i < ch.len() {
             let c = ch[i];
             match &mut self.state {
-                State::Single { escape } => {
-                    let escape = *escape;
+                State::Quote { q, escape } => {
+                    let (q, escape) = (*q, *escape);
                     self.buf.push(c);
                     if escape && c == '\\' && i + 1 < ch.len() {
                         self.buf.push(ch[i + 1]);
                         i += 1;
-                    } else if c == '\'' {
-                        if at(i + 1) == '\'' {
-                            self.buf.push('\'');
+                    } else if c == q {
+                        if at(i + 1) == q {
+                            self.buf.push(q);
                             i += 1;
                         } else {
                             self.state = State::Normal;
                         }
                     }
                 }
-                State::Double => {
+                State::Kept => {
                     self.buf.push(c);
-                    if c == '"' {
-                        if at(i + 1) == '"' {
-                            self.buf.push('"');
-                            i += 1;
-                        } else {
-                            self.state = State::Normal;
-                        }
+                    if c == '*' && at(i + 1) == '/' {
+                        self.buf.push('/');
+                        i += 1;
+                        self.state = State::Normal;
                     }
                 }
                 State::Bracket => {
@@ -216,27 +238,43 @@ impl<R: BufRead> Splitter<R> {
                     let prev_ident = self.buf.chars().last().is_some_and(|p| ident(p) || p == '$');
                     let word_before = self.word.clone();
                     self.end_word();
+                    if let Some(d) = &self.delimiter {
+                        if ch[i..].iter().take(d.chars().count()).copied().eq(d.chars()) {
+                            i += d.chars().count();
+                            self.end_statement();
+                            continue;
+                        }
+                    }
                     match c {
                         '-' if at(i + 1) == '-' => break,
+                        '#' if self.mysql => break,
+                        '/' if self.mysql && at(i + 1) == '*' && (at(i + 2) == '!' || (at(i + 2) == 'M' && at(i + 3) == '!')) => {
+                            self.push(c);
+                            self.state = State::Kept;
+                        }
                         '/' if at(i + 1) == '*' => {
                             self.state = State::Block(1);
                             i += 1;
                         }
                         '\'' => {
                             // E'..' (but not, say, `type'..'`) takes backslash escapes.
-                            let escape = word_before.eq_ignore_ascii_case("e");
+                            let escape = self.mysql || word_before.eq_ignore_ascii_case("e");
                             self.push(c);
-                            self.state = State::Single { escape };
+                            self.state = State::Quote { q: c, escape };
                         }
                         '"' => {
                             self.push(c);
-                            self.state = State::Double;
+                            self.state = State::Quote { q: c, escape: self.mysql };
+                        }
+                        '`' if self.mysql => {
+                            self.push(c);
+                            self.state = State::Quote { q: c, escape: false };
                         }
                         '[' if self.sqlite => {
                             self.push(c);
                             self.state = State::Bracket;
                         }
-                        '$' if !prev_ident => {
+                        '$' if !prev_ident && !self.mysql => {
                             let mut j = i + 1;
                             while j < ch.len() && ident(ch[j]) {
                                 j += 1;
@@ -250,7 +288,7 @@ impl<R: BufRead> Splitter<R> {
                                 self.push(c);
                             }
                         }
-                        ';' if self.depth <= 0 => self.end_statement(),
+                        ';' if self.depth <= 0 && self.delimiter.is_none() => self.end_statement(),
                         _ => self.push(c),
                     }
                 }
@@ -340,6 +378,33 @@ mod tests {
         let got = split("CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE sql\nBEGIN ATOMIC\n SELECT 1;\nEND;\nSELECT 2;", false);
         assert_eq!(got.len(), 2, "{got:?}");
         assert_eq!(got[1], "SELECT 2");
+    }
+
+    fn split_mysql(sql: &str) -> Vec<String> {
+        let mut s = Splitter::mysql(sql.as_bytes());
+        std::iter::from_fn(|| s.next().unwrap().map(|st| st.sql)).collect()
+    }
+
+    #[test]
+    fn mysql_scripts() {
+        let got = split_mysql(
+            "/*!40101 SET NAMES utf8mb4 */;\n\
+             # hash comment; here\n\
+             INSERT INTO `odd;name` VALUES ('it\\'s; ok', \"dq \\\" ;\", 'back\\\\');\n\
+             DELIMITER ;;\n\
+             CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW BEGIN\n  IF NEW.a < 0 THEN SET NEW.a = 0; END IF;\nEND ;;\n\
+             DELIMITER ;\n\
+             SELECT $1, 2;\n",
+        );
+        assert_eq!(
+            got,
+            [
+                "/*!40101 SET NAMES utf8mb4 */",
+                "INSERT INTO `odd;name` VALUES ('it\\'s; ok', \"dq \\\" ;\", 'back\\\\')",
+                "CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW BEGIN\n  IF NEW.a < 0 THEN SET NEW.a = 0; END IF;\nEND",
+                "SELECT $1, 2",
+            ]
+        );
     }
 
     #[test]
