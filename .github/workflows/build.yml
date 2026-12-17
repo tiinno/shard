@@ -56,6 +56,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # The runners keep a persistent CARGO_HOME; cleaning cargo/bin deleted cargo.exe on leo.
+          cache-bin: false
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
