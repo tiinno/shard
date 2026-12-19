@@ -10,7 +10,37 @@ PostgreSQL, MySQL / MariaDB and SQLite. You can manage connections (passwords st
 browse a schema tree, run SQL with streamed results and cancel, and page through table data.
 For tables with a primary key, a cell edit shows the UPDATE before it is applied.
 
-## Run
+Free software under the GPL-3.0 (see `LICENSE`).
+
+## Download and install
+
+Get the file for your system from [Releases](https://github.com/tiinno/shard/releases):
+
+| System | File |
+|---|---|
+| macOS (Apple silicon) | `Shard_<version>_aarch64.dmg` |
+| Windows 10/11 (x64) | `Shard_<version>_x64-setup.exe` |
+| Debian / Ubuntu (x64) | `Shard_<version>_amd64.deb` (`sudo apt install ./Shard_*.deb`) |
+| Fedora / RHEL (x64) | `Shard-<version>-1.x86_64.rpm` (`sudo dnf install ./Shard-*.rpm`) |
+
+The builds are not signed by Apple or Microsoft, so the first launch needs one extra step.
+
+**macOS:** open the `.dmg` and drag Shard to Applications. The first time you open it, macOS
+says it cannot verify the developer. Click Done, then open System Settings → Privacy & Security,
+scroll to "Shard was blocked", click **Open Anyway** and confirm. If macOS instead says the app
+"is damaged", remove the download quarantine flag and open it again:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Shard.app
+```
+
+Each new version is a new unsigned build, so macOS asks once more for Keychain access to saved
+passwords after an update; choose Always Allow.
+
+**Windows:** SmartScreen shows "Windows protected your PC". Click **More info**, then
+**Run anyway**, and the installer starts.
+
+## Run from source
 
 ```sh
 pnpm install
@@ -53,7 +83,9 @@ macOS, Windows and Linux. Saved passwords go to the macOS Keychain, the Windows 
 Manager, or the Secret Service on Linux (GNOME Keyring or KWallet must be running; without one,
 saving a password fails rather than silently forgetting it). `.github/workflows/build.yml`
 builds and tests all three and uploads the bundles (`.app`/`.dmg`, `-setup.exe`,
-`.deb`/`.rpm`). Only macOS has been run by hand so far.
+`.deb`/`.rpm`). Pushing a `v*` tag that matches the version in `src-tauri/tauri.conf.json`
+also creates a draft GitHub Release with those files attached; publish it from the Releases
+page. macOS and Windows have been run by hand so far.
 
 Linux build needs: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 libssl-dev libdbus-1-dev`.
@@ -124,3 +156,9 @@ process lazily the first time a connection of that kind is opened.
   Cancelling `SLEEP()` or `BENCHMARK()` makes it return early rather than fail (MySQL behaviour).
   DDL commits an open transaction implicitly, as it does in any MySQL client.
 - Keychain backends are enabled for macOS and Windows only.
+
+## License
+
+Copyright (C) 2026 Adisorn. Shard is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License version 3. It comes with no warranty. See
+`LICENSE` for the full text.

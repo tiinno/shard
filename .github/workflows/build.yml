@@ -3,6 +3,8 @@ name: build
 on:
   push:
     branches: [master]
+    # A v* tag also builds, then attaches the bundles to a draft release (path filters skip tags).
+    tags: ['v*']
     paths-ignore: ['**.md', 'docs/**']
   pull_request:
     paths-ignore: ['**.md', 'docs/**']
@@ -12,38 +14,53 @@ concurrency:
   group: build-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag matches the app version
+        run: |
+          v=$(jq -r .version src-tauri/tauri.conf.json)
+          [ "$TAG" = "v$v" ] || { echo "tag $TAG but tauri.conf.json says $v"; exit 1; }
+      # Draft: nothing is public until someone presses Publish on the release page.
+      - run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Shard $TAG" --generate-notes
+
   build:
     name: build (${{ matrix.name }})
+    needs: release
+    # Runs on branches and PRs too, where the release job is skipped.
+    if: ${{ !failure() && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # tiinno org self-hosted runners (docs/self-hosted-runners.md): no GitHub minutes billed.
+          # GitHub-hosted: a public repo must not run fork PRs on our own machines.
           - name: macOS
-            runs-on: [self-hosted, macOS, ARM64, tiinno-mac]
+            runs-on: macos-latest
           - name: Windows
-            runs-on: [self-hosted, Windows, X64, tiinno-windows]
+            runs-on: windows-latest
           - name: Linux
-            runs-on: [self-hosted, Linux, X64, tiinno-linux]
+            runs-on: ubuntu-latest
     runs-on: ${{ matrix.runs-on }}
-    env:
-      # leo's system gitconfig turns on core.fsmonitor; its daemon keeps checkout's temp dir locked (EBUSY).
-      GIT_CONFIG_COUNT: 1
-      GIT_CONFIG_KEY_0: core.fsmonitor
-      GIT_CONFIG_VALUE_0: "false"
     steps:
       - uses: actions/checkout@v7
 
       - name: Linux system libraries
         if: runner.os == 'Linux'
-        # Preinstalled on the self-hosted runner; only install where missing.
         run: |
-          dpkg -s libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev >/dev/null 2>&1 && exit 0
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev
 
-      # Node first: pnpm's self-installer needs npm, which the Windows runner service has no PATH to.
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -56,8 +73,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          # The runners keep a persistent CARGO_HOME; cleaning cargo/bin deleted cargo.exe on leo.
-          cache-bin: false
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
@@ -66,12 +81,9 @@ jobs:
         run: cargo test --lib
 
       # Unsigned: macOS builds come out ad-hoc signed, Windows ones trigger SmartScreen on first run.
-      # Linux: no AppImage (its 80 MB tool download and upload time out from the dev server).
-      # Windows: NSIS only; WiX's MSI validation (ICE) fails under the runner's NETWORK SERVICE account.
+      # Linux: .deb and .rpm (no AppImage). Windows: the NSIS installer only.
       - run: pnpm tauri build ${{ runner.os == 'Linux' && '--bundles deb,rpm' || runner.os == 'Windows' && '--bundles nsis' || '' }}
-      # Uploads from the office network to GitHub often time out; that should not fail a passing build.
       - uses: actions/upload-artifact@v7
-        continue-on-error: true
         with:
           name: shard-${{ runner.os }}
           path: |
@@ -81,3 +93,18 @@ jobs:
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/rpm/*.rpm
           if-no-files-found: error
+
+  # Its own job, so the token that can write releases never runs the build's code.
+  attach:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: bundles
+      - run: gh release upload "${{ github.ref_name }}" --repo "${{ github.repository }}" --clobber bundles/*/dmg/*.dmg bundles/*/nsis/*.exe bundles/*/deb/*.deb bundles/*/rpm/*.rpm

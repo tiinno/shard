@@ -2,6 +2,7 @@
 name = "db-craft"
 version = "0.1.0"
 description = "Lightweight database client"
+license = "GPL-3.0-only"
 edition = "2024"
 rust-version = "1.86"
 
