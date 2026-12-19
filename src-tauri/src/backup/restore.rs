@@ -313,16 +313,25 @@ pub async fn mysql(opts: &MySqlConnectOptions, file: &Path, mode: &Mode, job: &J
                     h.schemas.join(", ")
                 ));
             }
+            let q = super::mysql::quote_ident(name);
             let mut admin = super::mysql_connect(opts, job).await?;
-            let create = format!("CREATE DATABASE {}", super::mysql::quote_ident(name));
-            sqlx::Executor::execute(&mut admin, create.as_str()).await.map_err(err)?;
-            let r = run_mysql(&opts.clone().database(name), file, true, job).await;
-            if r.is_err() {
-                // Nothing half-restored is left behind.
-                let drop = format!("DROP DATABASE IF EXISTS {}", super::mysql::quote_ident(name));
-                let _ = sqlx::Executor::execute(&mut admin, drop.as_str()).await;
-            }
+            let created = sqlx::Executor::execute(&mut admin, format!("CREATE DATABASE {q}").as_str()).await.map_err(err);
             super::mysql_close(admin, job).await;
+            created?;
+            let r = run_mysql(&opts.clone().database(name), file, true, job).await;
+            if let Err(e) = r {
+                // Nothing half-restored is left behind. A fresh connection: the server may close
+                // an idle one during a long restore.
+                let dropped = match super::mysql_connect(opts, job).await {
+                    Ok(mut c) => {
+                        let ok = sqlx::Executor::execute(&mut c, format!("DROP DATABASE IF EXISTS {q}").as_str()).await.is_ok();
+                        super::mysql_close(c, job).await;
+                        ok
+                    }
+                    Err(_) => false,
+                };
+                return Err(if dropped { e } else { format!("{e}\nThe half-restored database {q} could not be dropped; drop it by hand.") });
+            }
             r
         }
     }
@@ -342,6 +351,9 @@ async fn run_mysql_on(c: &mut MySqlConnection, file: &Path, retarget: bool, job:
     let size = f.metadata().map_err(|e| e.to_string())?.len();
     let mut split = Splitter::mysql(BufReader::with_capacity(1 << 20, f));
     let mut skipped = Skipped::default();
+    // `old`. prefix of the database a skipped USE named; views (mysqldump keeps `db`.`t`) drop it.
+    // shortcut: a file without USE keeps its qualified views, upgrade if single-database mysqldump files matter.
+    let mut old: Option<String> = None;
     while let Some(stmt) = split.next()? {
         job.check()?;
         job.progress(split.bytes, size, format!("line {}", stmt.line));
@@ -351,16 +363,27 @@ async fn run_mysql_on(c: &mut MySqlConnection, file: &Path, retarget: bool, job:
         let upper = stmt.sql.to_ascii_uppercase();
         let mut words = upper.split_whitespace();
         let first = words.next().unwrap_or("");
-        if retarget && (first == "USE" || (first == "CREATE" && matches!(words.next(), Some("DATABASE" | "SCHEMA")))) {
+        let second = words.next().unwrap_or("");
+        if retarget && first == "USE" {
+            let db = stmt.sql[3..].trim();
+            let db = db.strip_prefix('`').and_then(|d| d.strip_suffix('`')).map_or(db.to_owned(), |d| d.replace("``", "`"));
+            old = Some(format!("{}.", super::mysql::quote_ident(&db)));
             continue;
         }
-        let sql = match super::mysql::strip_definer(&stmt.sql) {
-            Some(s) if first == "CREATE" || first.starts_with("/*!") => {
+        if retarget && first == "CREATE" && matches!(second, "DATABASE" | "SCHEMA") {
+            continue;
+        }
+        // Only views, triggers and routines carry DEFINER; a table's text may just mention it.
+        let mut sql = match super::mysql::strip_definer(&stmt.sql) {
+            Some(s) if (first == "CREATE" && second != "TABLE") || first.starts_with("/*!") => {
                 skipped.definers += 1;
                 s
             }
             _ => stmt.sql.clone(),
         };
+        if let Some(old) = old.as_deref().filter(|_| upper.contains(" VIEW ")) {
+            sql = sql.replace(old, "");
+        }
         sqlx::Executor::execute(&mut *c, sql.as_str()).await.map_err(|e| failed(&stmt, e))?;
     }
     job.progress(size, size, "done");

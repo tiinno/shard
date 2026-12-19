@@ -410,9 +410,26 @@ async fn mysql_round_trip() {
     restore::mysql(&dst, &md, &Mode::Into, &job()).await.unwrap();
     assert_eq!(one("SELECT CAST(a AS CHAR) FROM mv").fetch_one(&mut d).await.unwrap(), "2");
 
+    // A mysqldump --databases file into a new database: its view names the old database, which
+    // does not exist here, and a table default that mentions DEFINER stays as it is.
+    let mdb = temp("mysqldump-db.sql");
+    std::fs::write(
+        &mdb,
+        "CREATE DATABASE /*!32312 IF NOT EXISTS*/ `dbcraft_my_gone`;\nUSE `dbcraft_my_gone`;\n\
+         CREATE TABLE m (a int, note varchar(20) DEFAULT 'DEFINER=a@b');\nINSERT INTO m (a) VALUES (7);\n\
+         /*!50001 CREATE ALGORITHM=UNDEFINED */\n/*!50013 DEFINER=`nobody`@`%` SQL SECURITY DEFINER */\n\
+         /*!50001 VIEW `mv` AS select `dbcraft_my_gone`.`m`.`a` AS `a`,`dbcraft_my_gone`.`m`.`note` AS `note` from `dbcraft_my_gone`.`m` */;\n",
+    )
+    .unwrap();
+    restore::mysql(&base, &mdb, &Mode::New { name: "dbcraft_my_md".into() }, &job()).await.unwrap();
+    assert_eq!(
+        one("SELECT CAST(CONCAT(a, ' ', note) AS CHAR) FROM dbcraft_my_md.mv").fetch_one(&mut admin).await.unwrap(),
+        "7 DEFINER=a@b"
+    );
+
     let _ = d.close().await;
     let _ = c.close().await;
-    for db in ["dbcraft_my_src", "dbcraft_my_dst"] {
+    for db in ["dbcraft_my_src", "dbcraft_my_dst", "dbcraft_my_md"] {
         admin.execute(format!("DROP DATABASE {db}").as_str()).await.unwrap();
     }
 }

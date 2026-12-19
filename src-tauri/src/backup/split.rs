@@ -100,7 +100,8 @@ impl<R: BufRead> Splitter<R> {
             }
             if self.mysql && matches!(self.state, State::Normal) && self.buf.trim().is_empty() {
                 let t = line.trim();
-                if t.len() > 10 && t[..10].eq_ignore_ascii_case("DELIMITER ") {
+                // Bytes, not a str slice: byte 10 may fall inside a multi-byte character.
+                if t.len() > 10 && t.as_bytes()[..10].eq_ignore_ascii_case(b"DELIMITER ") {
                     let d = t[10..].trim();
                     self.delimiter = (d != ";").then(|| d.to_owned());
                     continue;
@@ -388,7 +389,9 @@ mod tests {
     #[test]
     fn mysql_scripts() {
         let got = split_mysql(
-            "/*!40101 SET NAMES utf8mb4 */;\n\
+            "-- ข้อมูลลูกค้า\n\
+             USE `ร้าน`;\n\
+             /*!40101 SET NAMES utf8mb4 */;\n\
              # hash comment; here\n\
              INSERT INTO `odd;name` VALUES ('it\\'s; ok', \"dq \\\" ;\", 'back\\\\');\n\
              DELIMITER ;;\n\
@@ -399,6 +402,7 @@ mod tests {
         assert_eq!(
             got,
             [
+                "USE `ร้าน`",
                 "/*!40101 SET NAMES utf8mb4 */",
                 "INSERT INTO `odd;name` VALUES ('it\\'s; ok', \"dq \\\" ;\", 'back\\\\')",
                 "CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW BEGIN\n  IF NEW.a < 0 THEN SET NEW.a = 0; END IF;\nEND",
