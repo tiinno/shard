@@ -220,10 +220,11 @@ export default function App() {
         <ConnectionDialog
           conn={editing}
           onClose={() => setEditing(undefined)}
+          canReconnect={() => discardOk(tabs.filter((t) => t.connId === editing.id))}
           onSaved={(c, reconnect) => {
             setConns(conns.map((x) => (x.id === c.id ? c : x)));
             setEditing(undefined);
-            if (reconnect && discardOk(tabs.filter((t) => t.connId === c.id))) {
+            if (reconnect) {
               disconnect(c, true);
               setTreeKey((k) => k + 1);
             }

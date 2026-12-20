@@ -51,6 +51,11 @@ pub trait Driver: Send + Sync {
     /// Start running `sql` (one or more statements). Rows are pulled lazily
     /// through the returned cursor so large results never load all at once.
     async fn query(&self, sql: &str) -> Result<Box<dyn Cursor>>;
+    /// Like `query`, for results the UI reads page by page: on a connection of its own, so a
+    /// result left half-read never holds a pooled connection the schema tree and tables need.
+    async fn stream(&self, sql: &str) -> Result<Box<dyn Cursor>> {
+        self.query(sql).await
+    }
     /// Open a transaction on a connection of its own (outside the pool).
     async fn session(&self) -> Result<Arc<dyn Session>>;
     async fn close(&self);

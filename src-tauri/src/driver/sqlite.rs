@@ -73,6 +73,15 @@ impl Driver for Sqlite {
         Ok(Box::new(native::spawn::<sqlx::Sqlite, _>(conn, sql.to_owned(), |r| r.rows_affected(), ServerCancel::None, None)))
     }
 
+    /// A private `:memory:` database (pool of 1) has no second connection to the same data.
+    async fn stream(&self, sql: &str) -> Result<Box<dyn Cursor>> {
+        if self.pool.options().get_max_connections() == 1 {
+            return self.query(sql).await;
+        }
+        let conn = Box::new(self.opts.connect().await.map_err(err)?);
+        Ok(Box::new(native::spawn::<sqlx::Sqlite, _>(conn, sql.to_owned(), |r| r.rows_affected(), ServerCancel::None, None)))
+    }
+
     /// A file database only: `:memory:` would give the session its own empty database.
     async fn session(&self) -> Result<Arc<dyn Session>> {
         let conn = self.opts.connect().await.map_err(err)?;

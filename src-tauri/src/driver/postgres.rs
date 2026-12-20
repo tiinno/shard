@@ -91,6 +91,13 @@ impl Driver for Postgres {
         )))
     }
 
+    async fn stream(&self, sql: &str) -> Result<Box<dyn Cursor>> {
+        let mut conn = Box::new(PgConnection::connect_with(&self.opts).await.map_err(err)?);
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *conn).await.map_err(err)?;
+        let cancel = ServerCancel::Postgres(self.opts.clone(), pid);
+        Ok(Box::new(native::spawn::<sqlx::Postgres, _>(conn, sql.to_owned(), |r| r.rows_affected(), cancel, None)))
+    }
+
     async fn session(&self) -> Result<Arc<dyn Session>> {
         let mut conn = PgConnection::connect_with(&self.opts).await.map_err(err)?;
         let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut conn).await.map_err(err)?;

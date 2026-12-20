@@ -177,6 +177,15 @@ async fn postgres_smoke() {
     }
     assert!(started.elapsed() < Duration::from_secs(5));
     drop(cursors);
+    // Results the UI streams use their own connections: more than the pool holds leave it free.
+    let streams: Vec<_> = futures_util::future::try_join_all((0..6).map(|_| db.stream("SELECT pg_sleep(30)"))).await.unwrap();
+    let started = std::time::Instant::now();
+    db.tables("public").await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(2));
+    for c in &streams {
+        c.canceller().cancel().await.unwrap();
+    }
+    drop(streams);
     run_all(&db, "DROP TABLE dbcraft_t").await.unwrap();
 }
 

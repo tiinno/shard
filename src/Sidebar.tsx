@@ -241,7 +241,18 @@ const PLACEHOLDER: Record<Target["kind"], string> = {
 };
 
 /** With `conn`, edits that connection in place; `reconnect` says its live connection is now stale. */
-export function ConnectionDialog({ conn, onClose, onSaved }: { conn?: ConnConfig; onClose: () => void; onSaved: (c: ConnConfig, reconnect: boolean) => void }) {
+/** `canReconnect` asks before an edit that must reconnect (open transactions roll back); false keeps the dialog open, unsaved. */
+export function ConnectionDialog({
+  conn,
+  onClose,
+  onSaved,
+  canReconnect,
+}: {
+  conn?: ConnConfig;
+  onClose: () => void;
+  onSaved: (c: ConnConfig, reconnect: boolean) => void;
+  canReconnect?: () => boolean;
+}) {
   const [kind, setKind] = useState<Target["kind"]>(conn?.kind ?? "postgres");
   const [name, setName] = useState(conn?.name ?? "");
   const [location, setLocation] = useState(conn ? where(conn) : "");
@@ -267,8 +278,10 @@ export function ConnectionDialog({ conn, onClose, onSaved }: { conn?: ConnConfig
 
   const save = async () => {
     if (!conn) return onSaved(await api.saveConnection(name, env, target(), password), false);
-    const saved = await api.updateConnection(conn.id, name, env, target(), password);
-    onSaved(saved, !!password || where(saved) !== where(conn));
+    // Saving a new address while the old connection stays open would keep running SQL against the old one.
+    const reconnect = !!password || where(target()) !== where(conn);
+    if (reconnect && canReconnect && !canReconnect()) return;
+    onSaved(await api.updateConnection(conn.id, name, env, target(), password), reconnect);
   };
 
   return (

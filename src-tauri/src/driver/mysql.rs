@@ -95,6 +95,13 @@ impl Driver for MySql {
         )))
     }
 
+    async fn stream(&self, sql: &str) -> Result<Box<dyn Cursor>> {
+        let mut conn = Box::new(MySqlConnection::connect_with(&self.opts).await.map_err(err)?);
+        let id = connection_id(&mut conn).await?;
+        let cancel = ServerCancel::MySql(self.opts.clone(), id);
+        Ok(Box::new(native::spawn::<sqlx::MySql, _>(conn, sql.to_owned(), |r| r.rows_affected(), cancel, None)))
+    }
+
     async fn session(&self) -> Result<Arc<dyn Session>> {
         let mut conn = MySqlConnection::connect_with(&self.opts).await.map_err(err)?;
         let id = connection_id(&mut conn).await?;

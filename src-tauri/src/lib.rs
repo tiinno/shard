@@ -164,7 +164,7 @@ async fn columns(app: State<'_, App>, id: String, schema: String, table: String)
 async fn run_query(app: State<'_, App>, id: String, sql: String, session: Option<u64>) -> Result<u64> {
     let cursor = match session {
         Some(s) => app.session(s)?.query(&sql).await?,
-        None => app.driver(&id).await?.query(&sql).await?,
+        None => app.driver(&id).await?.stream(&sql).await?,
     };
     let query_id = app.next_cursor.fetch_add(1, Ordering::Relaxed);
     let cancel = cursor.canceller();
