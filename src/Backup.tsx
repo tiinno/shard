@@ -1,3 +1,4 @@
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
 import { api, BackupHeader, ConnConfig, Content, Progress, RestoreMode, Summary } from "./api";
 import { EnvTag } from "./env";
@@ -234,7 +235,7 @@ export function RestoreDialog(props: {
   conn: ConnConfig;
   onClose: () => void;
   /** Close the connection's tabs before Replace; false when the user keeps them. */
-  onBeforeReplace: () => boolean;
+  onBeforeReplace: () => Promise<boolean>;
   onDone: (added: ConnConfig | null) => void;
 }) {
   const { conn } = props;
@@ -261,12 +262,12 @@ export function RestoreDialog(props: {
   const prodOk = mode !== "replace" || conn.env !== "prod" || typed === db;
   const ready = !!file && !wrongKind && (mode !== "new" || name.trim() !== "") && (mode !== "replace" || canReplace) && prodOk;
 
-  const restore = () => {
+  const restore = async () => {
     if (mode === "replace") {
       const what = conn.kind === "postgres" ? `schemas ${header!.schemas.join(", ")} in "${db}" are dropped` : `"${db}" is replaced`;
-      if (conn.env !== "prod" && !confirm(`Replace: ${what}, then the backup is loaded. If anything fails, nothing changes. Continue?`)) return;
-      if (!props.onBeforeReplace()) return;
-    } else if (mode === "into" && conn.env === "prod" && !confirm(`Run this file against PROD database "${db}"?`)) return;
+      if (conn.env !== "prod" && !(await confirm(`Replace: ${what}, then the backup is loaded. If anything fails, nothing changes. Continue?`))) return;
+      if (!(await props.onBeforeReplace())) return;
+    } else if (mode === "into" && conn.env === "prod" && !(await confirm(`Run this file against PROD database "${db}"?`))) return;
     const m: RestoreMode = mode === "new" ? { mode, name } : { mode };
     start(async (job, on) => {
       const { summary, added } = await api.restore(conn.id, file!, m, add, job, on);

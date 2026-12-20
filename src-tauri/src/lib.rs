@@ -56,6 +56,9 @@ impl App {
     }
 
     async fn disconnect(&self, id: &str) {
+        // Forget the driver first: closing sessions below can take seconds, and a query started
+        // meanwhile must reconnect with the saved settings, not reuse the old address.
+        let cell = self.drivers.lock().unwrap().remove(id);
         // Open transactions are rolled back, never committed implicitly.
         let ended: Vec<_> = {
             let mut sessions = self.sessions.lock().unwrap();
@@ -65,7 +68,6 @@ impl App {
         for (_, s) in ended {
             s.close().await;
         }
-        let cell = self.drivers.lock().unwrap().remove(id);
         if let Some(d) = cell.and_then(|c| c.get().cloned()) {
             d.close().await;
         }

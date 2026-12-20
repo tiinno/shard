@@ -251,7 +251,7 @@ export function ConnectionDialog({
   conn?: ConnConfig;
   onClose: () => void;
   onSaved: (c: ConnConfig, reconnect: boolean) => void;
-  canReconnect?: () => boolean;
+  canReconnect?: () => Promise<boolean>;
 }) {
   const [kind, setKind] = useState<Target["kind"]>(conn?.kind ?? "postgres");
   const [name, setName] = useState(conn?.name ?? "");
@@ -280,7 +280,7 @@ export function ConnectionDialog({
     if (!conn) return onSaved(await api.saveConnection(name, env, target(), password), false);
     // Saving a new address while the old connection stays open would keep running SQL against the old one.
     const reconnect = !!password || where(target()) !== where(conn);
-    if (reconnect && canReconnect && !canReconnect()) return;
+    if (reconnect && canReconnect && !(await canReconnect())) return;
     onSaved(await api.updateConnection(conn.id, name, env, target(), password), reconnect);
   };
 

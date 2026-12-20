@@ -1,3 +1,4 @@
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { KEYS } from "./keys";
 import { EditorView, basicSetup } from "codemirror";
@@ -176,9 +177,9 @@ export function SqlTab({ conn, active, onPending }: { conn: ConnConfig; active: 
       setTxBusy(false);
     }
   };
-  const toggleAutoCommit = () => {
+  const toggleAutoCommit = async () => {
     if (!inTx) return txAction("begin");
-    if (pending && !confirm(`Roll back ${pending} uncommitted statement(s) and return to auto-commit?`)) return;
+    if (pending && !(await confirm(`Roll back ${pending} uncommitted statement(s) and return to auto-commit?`))) return;
     txAction("end");
   };
 

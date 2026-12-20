@@ -1,3 +1,4 @@
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
 import { KEYS } from "./keys";
 import { api, ConnConfig, where } from "./api";
@@ -46,12 +47,12 @@ export default function App() {
   // Uncommitted statements per SQL tab in manual-commit mode.
   const [uncommitted, setUncommitted] = useState<Record<string, number>>({});
   /** Closing tabs rolls back their transactions; ask first when there is uncommitted work. */
-  const discardOk = (closing: Tab[]) => {
+  const discardOk = async (closing: Tab[]) => {
     const n = closing.reduce((sum, t) => sum + (uncommitted[t.key] ?? 0), 0);
-    return n === 0 || confirm(`${n} uncommitted statement(s) will be rolled back. Continue?`);
+    return n === 0 || (await confirm(`${n} uncommitted statement(s) will be rolled back. Continue?`));
   };
-  const closeTab = (key: string) => {
-    if (discardOk(tabs.filter((t) => t.key === key))) keep(tabs.filter((t) => t.key !== key));
+  const closeTab = async (key: string) => {
+    if (await discardOk(tabs.filter((t) => t.key === key))) keep(tabs.filter((t) => t.key !== key));
   };
 
   const open = {
@@ -77,8 +78,8 @@ export default function App() {
   }, []);
 
   const remove = async (c: ConnConfig) => {
-    if (!discardOk(tabs.filter((t) => t.connId === c.id))) return;
-    if (!confirm(`Delete connection "${c.name}"? Its saved password is removed from the Keychain.`)) return;
+    if (!(await discardOk(tabs.filter((t) => t.connId === c.id)))) return;
+    if (!(await confirm(`Delete connection "${c.name}"? Its saved password is removed from the Keychain.`))) return;
     try {
       await api.deleteConnection(c.id);
       setConns(conns.filter((x) => x.id !== c.id));
@@ -88,8 +89,8 @@ export default function App() {
     }
   };
 
-  const disconnect = (c: ConnConfig, asked = false) => {
-    if (!asked && !discardOk(tabs.filter((t) => t.connId === c.id))) return;
+  const disconnect = async (c: ConnConfig, asked = false) => {
+    if (!asked && !(await discardOk(tabs.filter((t) => t.connId === c.id)))) return;
     // Close its tabs first so their open cursors are released before the pool closes.
     if (selectedId === c.id) setSelectedId("");
     keep(tabs.filter((t) => t.connId !== c.id));
@@ -204,8 +205,8 @@ export default function App() {
         <RestoreDialog
           conn={restoring}
           onClose={() => setRestoring(undefined)}
-          onBeforeReplace={() => {
-            if (!discardOk(tabs.filter((t) => t.connId === restoring.id))) return false;
+          onBeforeReplace={async () => {
+            if (!(await discardOk(tabs.filter((t) => t.connId === restoring.id)))) return false;
             // The backend disconnects; its tabs would only show errors afterwards.
             keep(tabs.filter((t) => t.connId !== restoring.id));
             return true;
