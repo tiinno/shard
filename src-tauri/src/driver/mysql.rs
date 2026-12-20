@@ -13,6 +13,7 @@ use super::{ColumnInfo, Cursor, Driver, Result, Session};
 pub struct MySql {
     pool: MySqlPool,
     opts: MySqlConnectOptions,
+    spare: native::Spare<MySqlConnection>,
     /// Without the NO_BACKSLASH_ESCAPES sql_mode a backslash escapes in string literals.
     backslash_escapes: bool,
 }
@@ -35,7 +36,7 @@ impl MySql {
             .await
             .map_err(err)?;
         let mode: String = sqlx::query_scalar("SELECT CAST(@@sql_mode AS CHAR)").fetch_one(&pool).await.map_err(err)?;
-        Ok(Self { pool, opts, backslash_escapes: !mode.contains("NO_BACKSLASH_ESCAPES") })
+        Ok(Self { pool, spare: native::Spare::new(opts.clone()), opts, backslash_escapes: !mode.contains("NO_BACKSLASH_ESCAPES") })
     }
 }
 
@@ -96,7 +97,7 @@ impl Driver for MySql {
     }
 
     async fn stream(&self, sql: &str) -> Result<Box<dyn Cursor>> {
-        let mut conn = Box::new(MySqlConnection::connect_with(&self.opts).await.map_err(err)?);
+        let mut conn = Box::new(self.spare.take().await?);
         let id = connection_id(&mut conn).await?;
         let cancel = ServerCancel::MySql(self.opts.clone(), id);
         Ok(Box::new(native::spawn::<sqlx::MySql, _>(conn, sql.to_owned(), |r| r.rows_affected(), cancel, None)))
@@ -112,6 +113,7 @@ impl Driver for MySql {
     }
 
     async fn close(&self) {
+        self.spare.close();
         self.pool.close().await;
     }
 

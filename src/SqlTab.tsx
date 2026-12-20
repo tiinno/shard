@@ -10,7 +10,7 @@ import { MySQL, PostgreSQL, SQLDialect, SQLite, SQLNamespace, sql } from "@codem
 import { api, Column, ColumnInfo, ConnConfig, Row } from "./api";
 import { CopyCsvButton, Grid, useCsvRef } from "./Grid";
 import { addHistory, ago, HistoryEntry, loadHistory } from "./history";
-import { statementAt, transactionControl } from "./sqlsplit";
+import { leavesTransactionOpen, statementAt, transactionControl } from "./sqlsplit";
 
 const DIALECT: Record<ConnConfig["kind"], SQLDialect> = { postgres: PostgreSQL, mysql: MySQL, sqlite: SQLite };
 
@@ -108,6 +108,8 @@ export function SqlTab({ conn, active, onPending }: { conn: ConnConfig; active: 
       if (!text) return;
       const control = session.current !== null && transactionControl(text);
       if (control) return setError(`${control} is not run in transaction mode: use the Commit and Rollback buttons.`);
+      if (session.current === null && leavesTransactionOpen(text))
+        return setError("This script opens a transaction without COMMIT; auto-commit closes the connection after each run, which would roll it back. Turn on transaction mode, or end the script with COMMIT.");
       const g = ++gen.current;
       if (queryId.current !== null) api.closeQuery(queryId.current).catch(() => {});
       queryId.current = null;

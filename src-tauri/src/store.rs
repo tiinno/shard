@@ -144,13 +144,9 @@ fn name_or_default(name: &str, target: &Target) -> String {
 /// "user@host/db" for Postgres and MySQL, the file name for SQLite; built from the sanitized target.
 pub fn default_name(target: &Target) -> String {
     match target {
-        Target::Postgres { url } => match url::Url::parse(url) {
+        Target::Postgres { url } | Target::Mysql { url } => match url::Url::parse(url) {
             Ok(u) => format!("{}@{}{}", u.username(), u.host_str().unwrap_or("?"), u.path()),
-            Err(_) => "postgres".into(),
-        },
-        Target::Mysql { url } => match url::Url::parse(url) {
-            Ok(u) => format!("{}@{}{}", u.username(), u.host_str().unwrap_or("?"), u.path()),
-            Err(_) => "mysql".into(),
+            Err(_) => "server".into(),
         },
         Target::Sqlite { path } => std::path::Path::new(path)
             .file_name()

@@ -13,6 +13,7 @@ pub struct Postgres {
     pool: PgPool,
     /// Already carries `application_name`, so session connections are labelled too.
     opts: PgConnectOptions,
+    spare: native::Spare<PgConnection>,
 }
 
 impl Postgres {
@@ -23,7 +24,7 @@ impl Postgres {
             .connect_with(opts.clone())
             .await
             .map_err(|e| e.to_string())?;
-        Ok(Self { pool, opts })
+        Ok(Self { pool, spare: native::Spare::new(opts.clone()), opts })
     }
 }
 
@@ -92,7 +93,7 @@ impl Driver for Postgres {
     }
 
     async fn stream(&self, sql: &str) -> Result<Box<dyn Cursor>> {
-        let mut conn = Box::new(PgConnection::connect_with(&self.opts).await.map_err(err)?);
+        let mut conn = Box::new(self.spare.take().await?);
         let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *conn).await.map_err(err)?;
         let cancel = ServerCancel::Postgres(self.opts.clone(), pid);
         Ok(Box::new(native::spawn::<sqlx::Postgres, _>(conn, sql.to_owned(), |r| r.rows_affected(), cancel, None)))
@@ -106,6 +107,7 @@ impl Driver for Postgres {
     }
 
     async fn close(&self) {
+        self.spare.close();
         self.pool.close().await;
     }
 }

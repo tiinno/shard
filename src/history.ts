@@ -3,6 +3,8 @@ export type HistoryEntry = { conn: string; sql: string; at: number; status: "ok"
 
 const KEY = "dbcraft.history";
 const MAX = 200;
+/** Longer SQL (a pasted dump) is not kept: localStorage holds only a few MB. */
+const MAX_SQL = 100_000;
 
 export function loadHistory(): HistoryEntry[] {
   try {
@@ -14,10 +16,19 @@ export function loadHistory(): HistoryEntry[] {
 
 export function addHistory(e: HistoryEntry): HistoryEntry[] {
   // Re-running the same SQL moves it to the top instead of duplicating it.
-  const all = [e, ...loadHistory().filter((h) => !(h.conn === e.conn && h.sql === e.sql))].slice(0, MAX);
-  localStorage.setItem(KEY, JSON.stringify(all));
-  window.dispatchEvent(new Event("dbcraft-history"));
-  return all;
+  const old = loadHistory().filter((h) => !(h.conn === e.conn && h.sql === e.sql));
+  if (e.sql.length > MAX_SQL) return old;
+  // Storage full: drop the oldest half until it fits; never fail the query over its history.
+  for (let all = [e, ...old].slice(0, MAX); all.length; all = all.slice(0, all.length >> 1)) {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(all));
+    } catch {
+      continue;
+    }
+    window.dispatchEvent(new Event("dbcraft-history"));
+    return all;
+  }
+  return old;
 }
 
 export function ago(at: number): string {

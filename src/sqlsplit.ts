@@ -56,11 +56,24 @@ export function statementAt(sql: string, pos: number): Span | null {
   return best ?? spans[0] ?? null;
 }
 
-/** The first statement that starts or ends a transaction itself (BEGIN, COMMIT, ROLLBACK, END…), if any. */
-export function transactionControl(sql: string): string | null {
+/** Statements that start or end a transaction themselves (BEGIN, COMMIT, ROLLBACK, END…), as their first word. */
+function controls(sql: string): string[] {
+  const found: string[] = [];
   for (const { text } of splitStatements(sql)) {
     const body = text.replace(/^(\s+|--[^\n]*(\n|$)|\/\*[\s\S]*?\*\/)*/, "");
-    if (/^(begin|commit|end|abort|start\s+transaction|rollback(?!\s+(work\s+|transaction\s+)?to\b))\b/i.test(body)) return body.split(/[\s;]/)[0].toUpperCase();
+    if (/^(begin|commit|end|abort|start\s+transaction|rollback(?!\s+(work\s+|transaction\s+)?to\b))\b/i.test(body)) found.push(body.split(/[\s;]/)[0].toUpperCase());
   }
-  return null;
+  return found;
+}
+
+/** The first statement that starts or ends a transaction itself, if any. */
+export function transactionControl(sql: string): string | null {
+  return controls(sql)[0] ?? null;
+}
+
+/** The script opens a transaction it does not close: in auto-commit mode its connection closes afterwards and rolls it back. */
+export function leavesTransactionOpen(sql: string): boolean {
+  const found = controls(sql);
+  const last = found[found.length - 1];
+  return last === "BEGIN" || last === "START";
 }

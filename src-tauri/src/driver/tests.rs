@@ -186,6 +186,11 @@ async fn postgres_smoke() {
         c.canceller().cancel().await.unwrap();
     }
     drop(streams);
+    // The next run gets a fresh connection: session settings of an earlier run never carry over.
+    let mut set = db.stream("SET application_name = 'leaked'; SELECT current_setting('application_name')").await.unwrap();
+    assert_eq!(set.fetch(10).await.unwrap().rows[0][0].as_deref(), Some("leaked"));
+    let mut show = db.stream("SELECT current_setting('application_name')").await.unwrap();
+    assert_ne!(show.fetch(10).await.unwrap().rows[0][0].as_deref(), Some("leaked"));
     run_all(&db, "DROP TABLE dbcraft_t").await.unwrap();
 }
 

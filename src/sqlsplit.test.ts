@@ -1,7 +1,7 @@
 // Run with: pnpm test  (node --test, type stripping)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { splitStatements, statementAt, transactionControl } from "./sqlsplit.ts";
+import { leavesTransactionOpen, splitStatements, statementAt, transactionControl } from "./sqlsplit.ts";
 
 test("splits on top-level semicolons only", () => {
   const sql = `SELECT 'a;b', "x;y" FROM t; -- c;d
@@ -40,4 +40,12 @@ test("finds statements that control the transaction themselves", () => {
   assert.equal(transactionControl("rollback to savepoint s1"), null);
   assert.equal(transactionControl("SELECT 'commit'; SELECT ending FROM t"), null);
   assert.equal(transactionControl("START TRANSACTION"), "START");
+});
+
+test("finds scripts that leave a transaction open", () => {
+  assert.equal(leavesTransactionOpen("BEGIN; UPDATE t SET a = 1;"), true);
+  assert.equal(leavesTransactionOpen("start transaction"), true);
+  assert.equal(leavesTransactionOpen("BEGIN; UPDATE t SET a = 1; COMMIT;"), false);
+  assert.equal(leavesTransactionOpen("UPDATE t SET a = 1"), false);
+  assert.equal(leavesTransactionOpen("CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END $$ LANGUAGE plpgsql"), false);
 });

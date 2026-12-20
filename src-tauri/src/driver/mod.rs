@@ -114,15 +114,8 @@ pub trait Cancel: Send + Sync {
 
 /// Run `sql` to completion and return everything (for small results: table pages, DML).
 pub async fn run_all(driver: &dyn Driver, sql: &str) -> Result<Page> {
-    let mut cursor = driver.query(sql).await?;
-    let mut all = cursor.fetch(usize::MAX).await?;
-    while !all.done {
-        let next = cursor.fetch(usize::MAX).await?;
-        all.rows.extend(next.rows);
-        all.done = next.done;
-        all.rows_affected = next.rows_affected;
-    }
-    Ok(all)
+    // With no row limit, fetch only returns once the statement is done.
+    driver.query(sql).await?.fetch(usize::MAX).await
 }
 
 /// Build the UPDATE for one edited cell. `key` holds every primary-key column with its

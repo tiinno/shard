@@ -57,6 +57,48 @@ impl ServerCancel {
     }
 }
 
+/// A fresh connection opened in the background while the last one runs, so a query on a
+/// remote server does not wait for TCP, TLS and login each time. Never a reused connection:
+/// `USE`, `SET` or an open transaction from an earlier run cannot leak into the next.
+pub struct Spare<C: sqlx::Connection> {
+    opts: C::Options,
+    next: std::sync::Mutex<Option<tokio::task::JoinHandle<std::result::Result<C, sqlx::Error>>>>,
+}
+
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl<C: sqlx::Connection + 'static> Spare<C> {
+    pub fn new(opts: C::Options) -> Self {
+        Self { opts, next: Default::default() }
+    }
+
+    async fn connect(opts: C::Options) -> std::result::Result<C, sqlx::Error> {
+        tokio::time::timeout(CONNECT_TIMEOUT, C::connect_with(&opts)).await.unwrap_or(Err(sqlx::Error::PoolTimedOut))
+    }
+
+    /// The waiting connection if it still answers, else a new one; then start the next spare.
+    pub async fn take(&self) -> Result<C> {
+        let opts = self.opts.clone();
+        let waiting = self.next.lock().unwrap().replace(tokio::spawn(Self::connect(opts)));
+        // Still connecting: waiting for it is never slower than starting over.
+        if let Some(h) = waiting {
+            if let Ok(Ok(mut c)) = h.await {
+                // The server may have dropped it while idle.
+                if matches!(tokio::time::timeout(std::time::Duration::from_secs(3), c.ping()).await, Ok(Ok(()))) {
+                    return Ok(c);
+                }
+            }
+        }
+        Self::connect(self.opts.clone()).await.map_err(|e| e.to_string())
+    }
+
+    pub fn close(&self) {
+        if let Some(h) = self.next.lock().unwrap().take() {
+            h.abort();
+        }
+    }
+}
+
 pub struct NativeCursor {
     rx: mpsc::Receiver<Msg>,
     columns: Vec<Column>,

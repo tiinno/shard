@@ -131,9 +131,13 @@ pub async fn postgres(opts: &PgConnectOptions, file: &Path, mode: &Mode, job: &J
             let mut admin = super::pg_connect(opts, job).await?;
             sqlx::query(&format!("CREATE DATABASE {}", quote_ident(name))).execute(&mut admin).await.map_err(err)?;
             let r = run_pg(&opts.clone().database(name), file, Vec::new(), job).await;
-            if r.is_err() {
-                // Nothing half-restored is left behind.
-                let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", quote_ident(name))).execute(&mut admin).await;
+            if let Err(e) = r {
+                // Nothing half-restored is left behind. WITH (FORCE) needs Postgres 13.
+                let q = quote_ident(name);
+                let dropped = sqlx::query(&format!("DROP DATABASE IF EXISTS {q} WITH (FORCE)")).execute(&mut admin).await.is_ok()
+                    || sqlx::query(&format!("DROP DATABASE IF EXISTS {q}")).execute(&mut admin).await.is_ok();
+                let _ = admin.close().await;
+                return Err(if dropped { e } else { format!("{e}\nThe new database {q} could not be dropped; drop it by hand.") });
             }
             let _ = admin.close().await;
             r

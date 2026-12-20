@@ -120,10 +120,12 @@ It is for this Mac only; other Macs still see an unidentified developer. Plain
 
 ## How results stream
 
-Each query runs in its own task on a dedicated pooled connection and sends rows through a
-bounded channel. The UI pulls 500 rows at a time as you scroll, so a large result never loads
-all at once. Cancel calls `pg_cancel_backend` on Postgres and `KILL QUERY` on MySQL, over a fresh connection
-(so it works when the pool is busy), and aborts the task on SQLite.
+Each query from a SQL tab runs in its own task on a fresh connection of its own (opened in the
+background while the previous one runs, so it costs no login wait) and sends rows through a
+bounded channel. A result left half-read therefore never holds a connection the schema tree
+and table tabs need, and `USE`, `SET` or a transaction from one run never leaks into the next.
+The UI pulls 500 rows at a time as you scroll, so a large result never loads all at once. Cancel calls `pg_cancel_backend` on Postgres and `KILL QUERY` on MySQL, over a fresh connection
+(so it works while the query's own connection is busy), and aborts the task on SQLite.
 Values are shown as text: un-parameterized SQL uses the simple-query protocol on Postgres and the
 text protocol on MySQL, so every column type renders without per-type decoders.
 
@@ -138,13 +140,12 @@ process lazily the first time a connection of that kind is opened.
 
 ## Known limits (v1)
 
-- Connections can be added and deleted but not edited.
 - Tables without a primary key are read-only, including SQLite rowid tables. Rows whose key
   value is NULL are read-only too.
-- Each open result holds one pooled connection (Postgres pool: 5) until it is read to the end
-  or stopped.
-- There is no transaction mode: a raw `BEGIN` leaves its pooled connection idle in a
-  transaction. Use single statements or a full `BEGIN; …; COMMIT;` script.
+- Each open result holds one server connection until it is read to the end or stopped.
+- In auto-commit mode each run closes its connection afterwards, so a script that opens a
+  transaction must also `COMMIT` it; Shard refuses one that does not. For a transaction over
+  several runs, turn on transaction mode.
 - Column completion follows `FROM`/`JOIN` names and aliases in the editor, without subquery
   scoping.
 - A multi-statement script shows only its first result set.
