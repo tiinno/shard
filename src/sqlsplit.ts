@@ -9,15 +9,31 @@ export function splitStatements(sql: string): Span[] {
   const spans: Span[] = [];
   let start = 0;
   let i = 0;
+  // CREATE TRIGGER/FUNCTION/PROCEDURE may hold `;` inside BEGIN ... END (as backup/split.rs does).
+  let words: string[] = [];
+  let depth = 0;
+  const hasBody = () => words[0] === "CREATE" && words.some((w) => w === "TRIGGER" || w === "FUNCTION" || w === "PROCEDURE");
   const push = (end: number) => {
     const raw = sql.slice(start, end);
     const lead = raw.length - raw.trimStart().length;
     const text = raw.trim();
     if (text) spans.push({ from: start + lead, to: start + lead + text.length, text });
+    words = [];
+    depth = 0;
   };
   while (i < sql.length) {
     const c = sql[i];
-    if (c === "'" || c === '"') {
+    const word = /^[A-Za-z_]\w*/.exec(sql.slice(i, i + 64));
+    if (word && !/\w/.test(sql[i - 1] ?? "")) {
+      const w = word[0].toUpperCase();
+      if (words.length < 6) words.push(w);
+      if (hasBody()) {
+        if (w === "BEGIN" || w === "CASE") depth++;
+        // MySQL closes IF/LOOP/WHILE/REPEAT with END too; only BEGIN and CASE were counted.
+        else if (w === "END" && !/^\s+(if|loop|while|repeat)\b/i.test(sql.slice(i + 3, i + 20))) depth--;
+      }
+      i += word[0].length;
+    } else if (c === "'" || c === '"') {
       i++;
       while (i < sql.length) {
         if (sql[i] === c && sql[i + 1] === c) i += 2; // escaped quote
@@ -36,6 +52,8 @@ export function splitStatements(sql: string): Span[] {
         const end = sql.indexOf(tag[0], i + tag[0].length);
         i = end < 0 ? sql.length : end + tag[0].length;
       } else i++;
+    } else if (c === ";" && depth > 0) {
+      i++;
     } else if (c === ";") {
       push(i + 1);
       start = ++i;

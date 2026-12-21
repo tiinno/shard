@@ -82,11 +82,18 @@ impl<C: sqlx::Connection + 'static> Spare<C> {
         let waiting = self.next.lock().unwrap().replace(tokio::spawn(Self::connect(opts)));
         // Still connecting: waiting for it is never slower than starting over.
         if let Some(h) = waiting {
-            if let Ok(Ok(mut c)) = h.await {
-                // The server may have dropped it while idle.
-                if matches!(tokio::time::timeout(std::time::Duration::from_secs(3), c.ping()).await, Ok(Ok(()))) {
-                    return Ok(c);
+            let fresh = !h.is_finished();
+            match h.await {
+                Ok(Ok(mut c)) => {
+                    // The server may have dropped it while idle.
+                    if matches!(tokio::time::timeout(std::time::Duration::from_secs(3), c.ping()).await, Ok(Ok(()))) {
+                        return Ok(c);
+                    }
                 }
+                // It failed while we waited: trying again at once would only double the wait.
+                // An older failure may be stale (the server is back), so that one is retried.
+                Ok(Err(e)) if fresh => return Err(e.to_string()),
+                _ => {}
             }
         }
         Self::connect(self.opts.clone()).await.map_err(|e| e.to_string())

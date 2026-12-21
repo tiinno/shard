@@ -35,6 +35,38 @@ jobs:
       # Draft: nothing is public until someone presses Publish on the release page.
       - run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Shard $TAG" --generate-notes
 
+  # The Postgres and MySQL tests return early without a server; here they get one.
+  db-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: pw
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: pw
+          MYSQL_DATABASE: shop
+        ports: ['3306:3306']
+        options: --health-cmd "mysqladmin ping -ppw" --health-interval 5s --health-retries 30
+    env:
+      DBCRAFT_PG_URL: postgres://postgres:pw@localhost:5432/postgres
+      DBCRAFT_MYSQL_URL: mysql://root:pw@127.0.0.1:3306/shop
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - working-directory: src-tauri
+        run: cargo test --lib
+
   build:
     name: build (${{ matrix.name }})
     needs: release

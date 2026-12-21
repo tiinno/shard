@@ -49,3 +49,14 @@ test("finds scripts that leave a transaction open", () => {
   assert.equal(leavesTransactionOpen("UPDATE t SET a = 1"), false);
   assert.equal(leavesTransactionOpen("CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END $$ LANGUAGE plpgsql"), false);
 });
+
+test("keeps trigger and routine bodies whole", () => {
+  const trigger = "CREATE TRIGGER tr AFTER INSERT ON t BEGIN\n  UPDATE u SET n = CASE WHEN 1 THEN 2 END;\n  DELETE FROM v;\nEND;";
+  assert.deepEqual(splitStatements(`${trigger}\nSELECT 2;`).map((s) => s.text), [trigger, "SELECT 2;"]);
+  assert.equal(statementAt(trigger, 50)?.text, trigger);
+  assert.equal(transactionControl(trigger), null);
+  const proc = "CREATE PROCEDURE p() BEGIN\n  IF 1 THEN SELECT 1; END IF;\n  WHILE 0 DO SELECT 2; END WHILE;\nEND";
+  assert.deepEqual(splitStatements(`${proc};\nSELECT 3`).map((s) => s.text), [`${proc};`, "SELECT 3"]);
+  const atomic = "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END";
+  assert.deepEqual(splitStatements(`${atomic}; SELECT 2;`).map((s) => s.text), [`${atomic};`, "SELECT 2;"]);
+});

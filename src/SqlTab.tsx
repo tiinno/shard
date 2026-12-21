@@ -96,6 +96,7 @@ export function SqlTab({ conn, active, onPending }: { conn: ConnConfig; active: 
       setPhase("idle");
       setError(String(e));
       setStatus("");
+      run.current.recorded = false; // an error after the first page replaces its "ok" entry
       record("error", String(e).split("\n")[0]);
     } finally {
       if (g === gen.current) fetching.current = false;
