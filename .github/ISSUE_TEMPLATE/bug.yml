@@ -1,0 +1,40 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "**This is public.** Remove passwords, host names and private data from text and screenshots."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you got instead. Include the error text if there is one.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Shard version
+      placeholder: 0.1.1
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: System
+      options: [macOS, Windows, Linux]
+    validations:
+      required: true
+  - type: dropdown
+    id: db
+    attributes:
+      label: Database
+      options: [PostgreSQL, MySQL, MariaDB, SQLite, Not related to a database]
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: System and database versions
+      placeholder: macOS 15.2, PostgreSQL 16

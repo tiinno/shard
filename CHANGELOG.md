@@ -1,0 +1,25 @@
+# Changelog
+
+## 0.1.1
+
+Fixes:
+
+- Editing a connection now takes effect at once. Before, Shard could keep using the old address.
+- Several half-read results open at the same time no longer block the schema tree and table tabs.
+- Questions such as "roll back and close?" and "delete connection?" now wait for your answer.
+- In auto-commit mode, a script with `BEGIN` but no `COMMIT` is refused with an explanation.
+  Before, its changes were silently rolled back.
+- Triggers and procedures with a `BEGIN … END` body run whole, also in transaction mode.
+- A query that fails after its first rows is shown as failed in the history.
+- A full query history no longer makes queries fail.
+- Saved connections survive a crash while they are being written.
+- If a restore into a new Postgres database fails, the half-made database is also removed on
+  servers older than version 13, or Shard tells you to remove it.
+
+Faster:
+
+- On Postgres and MySQL the next query no longer waits for a new login.
+
+## 0.1.0
+
+First release: PostgreSQL, MySQL / MariaDB and SQLite on macOS, Windows and Linux.

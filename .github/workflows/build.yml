@@ -32,8 +32,12 @@ jobs:
         run: |
           v=$(jq -r .version src-tauri/tauri.conf.json)
           [ "$TAG" = "v$v" ] || { echo "tag $TAG but tauri.conf.json says $v"; exit 1; }
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v h="## ${TAG#v}" '$0 == h {f=1; next} /^## / {f=0} f' CHANGELOG.md > notes.md
+          grep -q . notes.md || { echo "CHANGELOG.md has no section for $TAG"; exit 1; }
       # Draft: nothing is public until someone presses Publish on the release page.
-      - run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Shard $TAG" --generate-notes
+      - run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Shard $TAG" --notes-file notes.md
 
   # The Postgres and MySQL tests return early without a server; here they get one.
   db-tests:
