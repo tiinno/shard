@@ -1,4 +1,5 @@
 import { createContext, ReactNode, useContext, useEffect, useState } from "react";
+import { splitUrl, withUser } from "./connurl";
 import { KEYCHAIN, KEYS } from "./keys";
 import { api, ConnConfig, Env, Target, where } from "./api";
 import { EnvTag } from "./env";
@@ -235,8 +236,8 @@ const ENVS: { value?: Env; label: string }[] = [{ label: "None" }, { value: "dev
 
 const KIND_LABEL: Record<Target["kind"], string> = { postgres: "PostgreSQL", mysql: "MySQL / MariaDB", sqlite: "SQLite" };
 const PLACEHOLDER: Record<Target["kind"], string> = {
-  postgres: "postgres://user@localhost:5432/dbname",
-  mysql: "mysql://user@localhost:3306/dbname",
+  postgres: "postgres://user:password@localhost:5432/dbname",
+  mysql: "mysql://user:password@localhost:3306/dbname",
   sqlite: "/path/to/database.db",
 };
 
@@ -255,7 +256,10 @@ export function ConnectionDialog({
 }) {
   const [kind, setKind] = useState<Target["kind"]>(conn?.kind ?? "postgres");
   const [name, setName] = useState(conn?.name ?? "");
-  const [location, setLocation] = useState(conn ? where(conn) : "");
+  // Servers: the URL without credentials; those live in their own fields.
+  const saved = conn && conn.kind !== "sqlite" ? splitUrl(where(conn)) : { url: conn ? where(conn) : "" };
+  const [location, setLocation] = useState(saved.url);
+  const [user, setUser] = useState(saved.user ?? "");
   const [password, setPassword] = useState("");
   const [env, setEnv] = useState<Env | undefined>(conn?.env);
   const [message, setMessage] = useState("");
@@ -263,7 +267,18 @@ export function ConnectionDialog({
 
   // Any edit invalidates an earlier test result.
   const edit = <T,>(set: (v: T) => void) => (v: T) => (set(v), setMessage(""));
-  const target = (): Target => (kind === "sqlite" ? { kind, path: location } : { kind, url: location });
+  // What will be saved: credentials still sitting in the URL win over the fields.
+  const typed = kind === "sqlite" ? { url: location } : splitUrl(location);
+  const username = typed.user ?? user;
+  const pw = typed.password ?? password;
+  const target = (): Target => (kind === "sqlite" ? { kind, path: location } : { kind, url: withUser(typed.url, username) });
+  const fillFrom = (url: string) => {
+    if (kind === "sqlite") return;
+    const found = splitUrl(url);
+    setLocation(found.url);
+    if (found.user) setUser(found.user);
+    if (found.password) setPassword(found.password);
+  };
   const act = async (f: () => Promise<void>) => {
     setBusy(true);
     setMessage("");
@@ -277,11 +292,12 @@ export function ConnectionDialog({
   };
 
   const save = async () => {
-    if (!conn) return onSaved(await api.saveConnection(name, env, target(), password), false);
+    if (!conn) return onSaved(await api.saveConnection(name, env, target(), pw), false);
     // Saving a new address while the old connection stays open would keep running SQL against the old one.
-    const reconnect = !!password || where(target()) !== where(conn);
+    const before = conn.kind === "sqlite" ? saved.url : withUser(saved.url, saved.user ?? "");
+    const reconnect = !!pw || where(target()) !== before;
     if (reconnect && canReconnect && !(await canReconnect())) return;
-    onSaved(await api.updateConnection(conn.id, name, env, target(), password), reconnect);
+    onSaved(await api.updateConnection(conn.id, name, env, target(), pw), reconnect);
   };
 
   return (
@@ -296,6 +312,7 @@ export function ConnectionDialog({
             onClick={() => {
               setKind(k);
               setLocation("");
+              setUser("");
               setPassword("");
               setMessage("");
             }}
@@ -310,23 +327,31 @@ export function ConnectionDialog({
           autoFocus
           className="mono"
           value={location}
-          onChange={(e) => edit(setLocation)(e.target.value)}
+          onChange={(e) => {
+            const pasted = (e.nativeEvent as InputEvent).inputType === "insertFromPaste";
+            edit(pasted ? fillFrom : setLocation)(e.target.value);
+          }}
+          onBlur={() => fillFrom(location)}
           placeholder={PLACEHOLDER[kind]}
         />
-        {kind !== "sqlite" && <span className="muted small">A password inside the URL is moved to {KEYCHAIN} and removed from the URL.</span>}
+        {kind !== "sqlite" && <span className="muted small">A username and password in the URL move to the fields below. The password is saved to {KEYCHAIN}.</span>}
       </label>
-      <div className="two">
-        <label>
-          Name
-          <input value={name} onChange={(e) => edit(setName)(e.target.value)} placeholder="from the URL or file name" />
-        </label>
-        {kind !== "sqlite" && (
+      {kind !== "sqlite" && (
+        <div className="two">
           <label>
-            Password <span className="muted">· saved to {KEYCHAIN}</span>
+            Username
+            <input value={user} onChange={(e) => edit(setUser)(e.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+          </label>
+          <label>
+            Password
             <input type="password" value={password} onChange={(e) => edit(setPassword)(e.target.value)} placeholder={conn ? "unchanged" : undefined} />
           </label>
-        )}
-      </div>
+        </div>
+      )}
+      <label>
+        Name
+        <input value={name} onChange={(e) => edit(setName)(e.target.value)} placeholder="from the URL or file name" />
+      </label>
       <fieldset className="envs">
         <legend>Environment</legend>
         <div className="seg four">
@@ -341,7 +366,7 @@ export function ConnectionDialog({
       {message && <pre className={message.startsWith("✗") ? "error" : "ok"}>{message}</pre>}
       <div className="actions">
         <button onClick={onClose}>Cancel</button>
-        <button disabled={busy || !location} onClick={() => act(async () => setMessage(`✓ ${await api.testConnection(target(), password, conn?.id)}`))}>
+        <button disabled={busy || !location} onClick={() => act(async () => setMessage(`✓ ${await api.testConnection(target(), pw, conn?.id)}`))}>
           {busy ? "Testing…" : "Test"}
         </button>
         <button className="primary" disabled={busy || !location} onClick={() => act(save)}>

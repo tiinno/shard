@@ -48,7 +48,8 @@ passwords after an update; choose Always Allow.
 **Run anyway**, and the installer starts.
 
 **Linux:** saving a password needs GNOME Keyring or KWallet running. Without one, saving fails
-with an error. Linux builds are tested automatically but have not been tried by hand yet.
+with an error; SQLite files work either way. Linux builds are tested automatically but have
+not been tried by hand yet.
 
 ## Using it
 

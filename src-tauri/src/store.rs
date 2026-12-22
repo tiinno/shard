@@ -116,8 +116,12 @@ impl Store {
 
     pub fn delete(&self, id: &str) -> Result<()> {
         let mut all = self.list()?;
+        let sqlite = all.iter().any(|c| c.id == id && matches!(c.target, Target::Sqlite { .. }));
         all.retain(|c| c.id != id);
         self.write(&all)?;
+        if sqlite {
+            return Ok(());
+        }
         match keychain(id)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(e.to_string()),
@@ -125,6 +129,10 @@ impl Store {
     }
 
     pub fn password(&self, id: &str) -> Result<Option<String>> {
+        // SQLite has no password, and must open on a system without a keychain or keyring.
+        if matches!(self.get(id)?.target, Target::Sqlite { .. }) {
+            return Ok(None);
+        }
         match keychain(id)?.get_password() {
             Ok(pw) => Ok(Some(pw)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -270,6 +278,36 @@ mod tests {
         assert_eq!(saved.len(), 1);
         assert!(matches!(saved[0].target, Target::Postgres { ref url } if url == "postgres://bob@db/app?sslmode=require"));
         assert!(store.update("nope", "x".into(), None, Target::Sqlite { path: "/x".into() }, None).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sqlite_never_touches_the_keychain() {
+        // A mock that fails every call stands in for a system without a keychain.
+        #[derive(Debug)]
+        struct NoKeychain;
+        impl keyring::credential::CredentialBuilderApi for NoKeychain {
+            fn build(&self, _: Option<&str>, _: &str, _: &str) -> keyring::Result<Box<keyring::credential::Credential>> {
+                Err(keyring::Error::NoEntry)
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+        keyring::set_default_credential_builder(Box::new(NoKeychain));
+
+        let dir = std::env::temp_dir().join(format!("dbcraft-nokeychain-{}", std::process::id()));
+        let store = Store::new(&dir);
+        let conn = |id: &str, target| ConnConfig { id: id.into(), name: id.into(), env: None, target };
+        store
+            .write(&[
+                conn("file", Target::Sqlite { path: "/tmp/a.db".into() }),
+                conn("server", Target::Postgres { url: "postgres://bob@db/app".into() }),
+            ])
+            .unwrap();
+        assert!(store.password("server").is_err());
+        assert_eq!(store.password("file").unwrap(), None);
+        store.delete("file").unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
 

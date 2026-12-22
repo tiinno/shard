@@ -1,9 +1,18 @@
 # Changelog
 
-## 0.1.1
+## 0.1.2
+
+Version 0.1.1 was never published; its fixes are included here.
+
+New:
+
+- The connection form has a username field. Paste a URL that holds a username and password and
+  both move into their fields; leave them out and you can type them there.
 
 Fixes:
 
+- SQLite files open on systems without a keychain or keyring.
+- The macOS app is signed as a whole (still without an Apple certificate).
 - Editing a connection now takes effect at once. Before, Shard could keep using the old address.
 - Several half-read results open at the same time no longer block the schema tree and table tabs.
 - Questions such as "roll back and close?" and "delete connection?" now wait for your answer.
