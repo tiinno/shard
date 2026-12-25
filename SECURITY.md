@@ -9,8 +9,15 @@ response time.
 
 Useful to know:
 
-- Passwords are saved only in the macOS Keychain, the Windows Credential Manager or the Linux
-  Secret Service. A password inside a pasted connection URL is moved there too.
+- Saved database passwords are stored in the local `vault.json` file. The vault derives its
+  encryption key from a master password with Argon2id and encrypts its contents with
+  XChaCha20-Poly1305. The vault file cannot exceed 16 MiB.
+- The master password must have at least 12 Unicode characters. Shard prompts for it when a saved
+  password is first needed in an app process. After a successful unlock, the vault stays unlocked
+  until that process exits. Shard provides no master password reset or recovery.
+- Shard does not import, read, modify, or delete existing macOS Keychain, Windows Credential
+  Manager, or Linux Secret Service entries. Re-enter the database password when you edit an old
+  saved connection.
 - Backup files are plain SQL and are not encrypted.
 - Restoring a `.sql` file runs the SQL in it, with your database user's rights. Restore only
   files you trust.

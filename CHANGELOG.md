@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.4
+
+- Shard now stores saved database passwords in an encrypted local vault. Set a master
+  password the first time Shard needs to save or read a password. The vault stays
+  unlocked until you quit Shard.
+- **Upgrading:** If a connection relied on your system's Keychain or credential manager,
+  edit the connection and re-enter its database password to save it in the vault.
+  Shard leaves your old credentials in place.
+- Saving, editing, or deleting connections from two running Shard instances no longer
+  overwrites the other instance's changes.
+
 ## 0.1.3
 
 - On Linux, new PostgreSQL and MySQL connections saved without a password can open and be

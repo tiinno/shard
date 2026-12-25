@@ -1,6 +1,7 @@
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
-import { KEYS } from "./keys";
+import { KEYS, PASSWORD_VAULT } from "./keys";
+import { VaultDialog } from "./VaultDialog";
 import { api, ConnConfig, where } from "./api";
 import { BackupDialog, RestoreDialog } from "./Backup";
 import { ENV_LABEL, EnvTag } from "./env";
@@ -79,7 +80,7 @@ export default function App() {
 
   const remove = async (c: ConnConfig) => {
     if (!(await discardOk(tabs.filter((t) => t.connId === c.id)))) return;
-    if (!(await confirm(`Delete connection "${c.name}"? Its saved password is removed from the Keychain.`))) return;
+    if (!(await confirm(`Delete connection "${c.name}"? Its saved password is removed from the ${PASSWORD_VAULT}.`))) return;
     try {
       await api.deleteConnection(c.id);
       setConns(conns.filter((x) => x.id !== c.id));
@@ -232,6 +233,7 @@ export default function App() {
           }}
         />
       )}
+      <VaultDialog />
     </div>
   );
 }

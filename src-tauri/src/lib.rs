@@ -1,6 +1,7 @@
 pub mod backup;
 pub mod driver;
 pub mod store;
+mod vault;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -93,6 +94,11 @@ impl App {
 }
 
 #[tauri::command]
+async fn unlock_vault(app: State<'_, App>, master: String, create: bool) -> Result<()> {
+    let vault = app.store.vault.clone();
+    tauri::async_runtime::spawn_blocking(move || vault.unlock(master, create)).await.map_err(|_| "vault worker failed".to_string())?
+}
+#[tauri::command]
 fn list_connections(app: State<'_, App>) -> Result<Vec<ConnConfig>> {
     app.store.list()
 }
@@ -122,8 +128,9 @@ fn update_connection(
 
 #[tauri::command]
 async fn delete_connection(app: State<'_, App>, id: String) -> Result<()> {
+    app.store.delete(&id)?;
     app.disconnect(&id).await;
-    app.store.delete(&id)
+    Ok(())
 }
 
 #[tauri::command]
@@ -289,13 +296,14 @@ fn backup_info(path: String) -> Result<Option<backup::Header>> {
 #[tauri::command]
 async fn backup(app: State<'_, App>, id: String, path: String, selection: Selection, job: u64, progress: Channel<Progress>) -> Result<Summary> {
     let conf = app.store.get(&id)?;
+    let password = app.store.password(&id)?;
     let j = app.start_job(job, progress);
     let r = async {
         let mut out = backup::Output::create(Path::new(&path))?;
         let mut summary = match &conf.target {
-            Target::Postgres { url } => backup::pg::dump(&store::pg_options(url, app.store.password(&id)?)?, &selection, &mut out, &j).await?,
+            Target::Postgres { url } => backup::pg::dump(&store::pg_options(url, password)?, &selection, &mut out, &j).await?,
             Target::Sqlite { path } => backup::sqlite::dump(path, &selection, &mut out, &j).await?,
-            Target::Mysql { url } => backup::mysql::dump(&store::mysql_options(url, app.store.password(&id)?)?, &selection, &mut out, &j).await?,
+            Target::Mysql { url } => backup::mysql::dump(&store::mysql_options(url, password)?, &selection, &mut out, &j).await?,
         };
         summary.bytes = out.finish()?;
         Ok(summary)
@@ -315,11 +323,11 @@ struct Restored {
 #[tauri::command]
 async fn restore(app: State<'_, App>, id: String, path: String, mode: Mode, add: bool, job: u64, progress: Channel<Progress>) -> Result<Restored> {
     let conf = app.store.get(&id)?;
+    let password = app.store.password(&id)?;
     if matches!(mode, Mode::Replace) {
         // Our own pool must not hold the file (SQLite) or locks (Postgres) while it is replaced.
         app.disconnect(&id).await;
     }
-    let password = app.store.password(&id)?;
     let j = app.start_job(job, progress);
     let file = Path::new(&path);
     let r = match &conf.target {
@@ -370,9 +378,6 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
             let store = Store::new(&dir);
-            if let Err(e) = store.migrate() {
-                eprintln!("Shard: could not move saved URL passwords to the Keychain: {e}");
-            }
             app.manage(App {
                 store,
                 drivers: Default::default(),
@@ -384,6 +389,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            unlock_vault,
             list_connections,
             save_connection,
             update_connection,

@@ -1,6 +1,6 @@
 import { createContext, ReactNode, useContext, useEffect, useState } from "react";
 import { splitUrl, withUser } from "./connurl";
-import { KEYCHAIN, KEYS } from "./keys";
+import { KEYS, PASSWORD_VAULT } from "./keys";
 import { api, ConnConfig, Env, Target, where } from "./api";
 import { EnvTag } from "./env";
 import { Modal } from "./Modal";
@@ -334,7 +334,7 @@ export function ConnectionDialog({
           onBlur={() => fillFrom(location)}
           placeholder={PLACEHOLDER[kind]}
         />
-        {kind !== "sqlite" && <span className="muted small">A username and password in the URL move to the fields below. The password is saved to {KEYCHAIN}.</span>}
+        {kind !== "sqlite" && <span className="muted small">A username and password in the URL move to the fields below. The password is saved to the {PASSWORD_VAULT}.</span>}
       </label>
       {kind !== "sqlite" && (
         <div className="two">

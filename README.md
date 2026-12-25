@@ -15,7 +15,7 @@ Linux. The download is about 4 MB, and it needs no Java.
 - Back up to a plain `.sql` file and restore from one, including `pg_dump` plain files and
   `mysqldump` output.
 - Tag connections dev, staging or prod, so a production tab is hard to mistake.
-- Passwords stay in the system keychain, never in Shard's own files.
+- Saved database passwords are encrypted in a local password vault.
 
 ![Shard shows the UPDATE before a cell edit is applied](docs/edit.jpg)
 
@@ -41,16 +41,12 @@ scroll to "Shard was blocked", click **Open Anyway** and confirm. If macOS inste
 xattr -dr com.apple.quarantine /Applications/Shard.app
 ```
 
-Each new version is a new unsigned build, so macOS asks once more for Keychain access to saved
-passwords after an update; choose Always Allow.
+Each new version is a new unsigned build, so macOS asks you to approve it again.
 
 **Windows:** SmartScreen shows "Windows protected your PC". Click **More info**, then
 **Run anyway**, and the installer starts.
 
-**Linux:** SQLite and new PostgreSQL or MySQL connections saved without a password work
-without a keyring. Saving a password requires GNOME Keyring or KWallet. Connections saved
-in 0.1.2 or earlier still check the keyring for existing passwords. If you have no keyring,
-create a new connection with the password field empty.
+**Linux:** No desktop keyring is required. Database passwords use Shard's encrypted password vault.
 
 ## Using it
 
@@ -67,8 +63,18 @@ create a new connection with the password field empty.
 
 Shard connects only to the databases you add. It has no telemetry and does not check for
 updates; watch this repo's releases to hear about new versions ([changelog](CHANGELOG.md)). Connection settings are in
-`connections.json` in the app's config folder, and query history (SQL text, not results) is in
-the app's local storage.
+`connections.json` in the app's config folder. Saved database passwords are in the encrypted
+`vault.json` file in the same folder. Query history (SQL text, not results) is in the app's local
+storage.
+
+The first action that needs a saved database password prompts you to create or unlock the vault.
+The master password must have at least 12 Unicode characters. After a successful unlock, Shard
+does not prompt again until the app process exits. Shard does not reset or recover a master
+password.
+
+Shard does not import, read, modify, or delete existing macOS Keychain, Windows Credential
+Manager, or Linux Secret Service entries. To use an old saved connection that relied on one of
+those entries, edit the connection and re-enter its database password.
 
 ## Known limits
 
@@ -82,6 +88,7 @@ the app's local storage.
   scoping.
 - A multi-statement script shows only its first result set.
 - SQLite cancel stops between rows, not inside one long-running step.
+- The encrypted `vault.json` file cannot exceed 16 MiB.
 - MySQL: a "schema" in the tree is a database. Backups are written like `mysqldump --hex-blob`
   without DEFINER clauses (the restoring user owns views, triggers and routines); events and
   MariaDB sequences are not included. MySQL cannot roll back DDL, so restore offers a new
