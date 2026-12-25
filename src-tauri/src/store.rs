@@ -28,8 +28,17 @@ pub struct ConnConfig {
     /// "dev" | "staging" | "prod"; drives the colour tag and write warnings in the UI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
+    // Older files lack this flag and may have a password in the keychain.
+    #[serde(default)]
+    passwordless: bool,
     #[serde(flatten)]
     pub target: Target,
+}
+
+impl ConnConfig {
+    fn needs_keychain(&self) -> bool {
+        !self.passwordless && !matches!(self.target, Target::Sqlite { .. })
+    }
 }
 
 pub struct Store {
@@ -64,6 +73,7 @@ impl Store {
                 if self.password(&c.id)?.is_none() {
                     keychain(&c.id)?.set_password(&pw).map_err(|e| e.to_string())?;
                 }
+                c.passwordless = false;
             }
             c.target = target;
             changed = true;
@@ -93,7 +103,7 @@ impl Store {
         if let Some(pw) = &password {
             keychain(&id)?.set_password(pw).map_err(|e| e.to_string())?;
         }
-        let conn = ConnConfig { id, name, env: env.filter(|e| !e.is_empty()), target };
+        let conn = ConnConfig { id, name, env: env.filter(|e| !e.is_empty()), passwordless: password.is_none(), target };
         let mut all = self.list()?;
         all.push(conn.clone());
         self.write(&all)?;
@@ -107,8 +117,11 @@ impl Store {
         let conn = all.iter_mut().find(|c| c.id == id).ok_or_else(|| format!("unknown connection {id}"))?;
         if let Some(pw) = &password {
             keychain(id)?.set_password(pw).map_err(|e| e.to_string())?;
+            conn.passwordless = false;
         }
-        *conn = ConnConfig { id: id.to_owned(), name: name_or_default(&name, &target), env: env.filter(|e| !e.is_empty()), target };
+        conn.name = name_or_default(&name, &target);
+        conn.env = env.filter(|e| !e.is_empty());
+        conn.target = target;
         let conn = conn.clone();
         self.write(&all)?;
         Ok(conn)
@@ -116,10 +129,10 @@ impl Store {
 
     pub fn delete(&self, id: &str) -> Result<()> {
         let mut all = self.list()?;
-        let sqlite = all.iter().any(|c| c.id == id && matches!(c.target, Target::Sqlite { .. }));
+        let needs_keychain = all.iter().any(|c| c.id == id && c.needs_keychain());
         all.retain(|c| c.id != id);
         self.write(&all)?;
-        if sqlite {
+        if !needs_keychain {
             return Ok(());
         }
         match keychain(id)?.delete_credential() {
@@ -129,8 +142,7 @@ impl Store {
     }
 
     pub fn password(&self, id: &str) -> Result<Option<String>> {
-        // SQLite has no password, and must open on a system without a keychain or keyring.
-        if matches!(self.get(id)?.target, Target::Sqlite { .. }) {
+        if !self.get(id)?.needs_keychain() {
             return Ok(None);
         }
         match keychain(id)?.get_password() {
@@ -269,7 +281,7 @@ mod tests {
     fn update_keeps_the_id_and_sanitizes() {
         let dir = std::env::temp_dir().join(format!("dbcraft-store-{}", std::process::id()));
         let store = Store::new(&dir);
-        let c = ConnConfig { id: "abc".into(), name: "old".into(), env: None, target: Target::Sqlite { path: "/tmp/a.db".into() } };
+        let c = ConnConfig { id: "abc".into(), name: "old".into(), env: None, passwordless: true, target: Target::Sqlite { path: "/tmp/a.db".into() } };
         store.write(&[c]).unwrap();
 
         let u = store.update("abc", " ".into(), Some("prod".into()), Target::Postgres { url: "postgres://bob@db/app?sslmode=require".into() }, None).unwrap();
@@ -282,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_never_touches_the_keychain() {
+    fn passwordless_connections_never_touch_the_keychain() {
         // A mock that fails every call stands in for a system without a keychain.
         #[derive(Debug)]
         struct NoKeychain;
@@ -298,16 +310,24 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("dbcraft-nokeychain-{}", std::process::id()));
         let store = Store::new(&dir);
-        let conn = |id: &str, target| ConnConfig { id: id.into(), name: id.into(), env: None, target };
-        store
-            .write(&[
-                conn("file", Target::Sqlite { path: "/tmp/a.db".into() }),
-                conn("server", Target::Postgres { url: "postgres://bob@db/app".into() }),
-            ])
-            .unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&store.path, br#"[
+            {"id":"file","name":"file","kind":"sqlite","path":"/tmp/a.db"},
+            {"id":"server","name":"server","kind":"postgres","url":"postgres://bob@db/app"}
+        ]"#).unwrap();
         assert!(store.password("server").is_err());
         assert_eq!(store.password("file").unwrap(), None);
         store.delete("file").unwrap();
+        for target in [
+            Target::Postgres { url: "postgres://bob@db/app".into() },
+            Target::Mysql { url: "mysql://bob@db/app".into() },
+        ] {
+            let c = store.add("new".into(), None, target.clone(), None).unwrap();
+            store.update(&c.id, "edited".into(), None, target.clone(), None).unwrap();
+            assert!(store.update(&c.id, "edited".into(), None, target, Some("typed".into())).is_err());
+            assert_eq!(store.password(&c.id).unwrap(), None);
+            store.delete(&c.id).unwrap();
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

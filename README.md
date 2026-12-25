@@ -47,9 +47,10 @@ passwords after an update; choose Always Allow.
 **Windows:** SmartScreen shows "Windows protected your PC". Click **More info**, then
 **Run anyway**, and the installer starts.
 
-**Linux:** saving a password needs GNOME Keyring or KWallet running. Without one, saving fails
-with an error; SQLite files work either way. Linux builds are tested automatically but have
-not been tried by hand yet.
+**Linux:** SQLite and new PostgreSQL or MySQL connections saved without a password work
+without a keyring. Saving a password requires GNOME Keyring or KWallet. Connections saved
+in 0.1.2 or earlier still check the keyring for existing passwords. If you have no keyring,
+create a new connection with the password field empty.
 
 ## Using it
 
