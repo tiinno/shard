@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- On Linux, new PostgreSQL and MySQL connections saved without a password can open and be
+  removed without a keyring. If you have an older passwordless connection on a system without
+  a keyring, save it as a new connection with the password field empty.
+
 ## 0.1.2
 
 Version 0.1.1 was never published; its fixes are included here.
