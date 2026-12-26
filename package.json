@@ -9,7 +9,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "release": "APPLE_SIGNING_IDENTITY=\"${DBCRAFT_SIGNING_IDENTITY:-db-craft local signing}\" tauri build --bundles app",
+    "release": "tauri build --bundles app",
     "test": "node --test src/*.test.ts"
   },
   "dependencies": {

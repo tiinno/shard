@@ -72,24 +72,9 @@ process lazily the first time a connection of that kind is opened.
 measured with `scripts/bench-memory.sh` (app plus its WebKit helpers, RSS, Apple silicon,
 macOS 27): about 162 MB in total, 89 MB of it in the app process.
 
-## Local macOS code signing
+## Local macOS builds
 
-Code signing is optional for a local release build. `pnpm release` signs with a local self-signed
-identity (default name `db-craft local signing`, override with `DBCRAFT_SIGNING_IDENTITY`). The
-identity gives builds on that Mac a consistent code signature. It does not identify the app to
-other Macs, and it does not affect password-vault access. Create the identity once:
-
-```sh
-openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 3650 \
-  -subj "/CN=db-craft local signing" -addext "basicConstraints=critical,CA:false" \
-  -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
-openssl pkcs12 -export -legacy -inkey key.pem -in cert.pem -out id.p12 -passout pass:tmp
-security import id.p12 -k ~/Library/Keychains/login.keychain-db -P tmp -T /usr/bin/codesign
-rm key.pem id.p12
-```
-
-It is for this Mac only; other Macs still see an unidentified developer. Plain
-`cargo tauri build` stays ad-hoc signed.
+Run `pnpm release` to build `Shard.app` with an ad-hoc signature. No signing certificate is required.
 
 ## Releasing
 
