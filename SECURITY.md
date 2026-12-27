@@ -23,4 +23,5 @@ Useful to know:
 - Restoring a `.sql` file runs the SQL in it, with your database user's rights. Restore only
   files you trust.
 - The installers are not signed by Apple or Microsoft yet. Download them only from this repo's
-  Releases page.
+  Releases page. From 0.1.8 on, you can check with the [GitHub CLI](https://cli.github.com) that a
+  file was built by this repo: `gh attestation verify <file> --repo tiinno/shard`.

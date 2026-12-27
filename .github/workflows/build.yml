@@ -34,8 +34,8 @@ jobs:
           [ "$TAG" = "v$v" ] || { echo "tag $TAG but tauri.conf.json says $v"; exit 1; }
       - name: Release notes from CHANGELOG.md
         run: |
-          awk -v h="## ${TAG#v}" '$0 == h {f=1; next} /^## / {f=0} f' CHANGELOG.md > notes.md
-          grep -q . notes.md || { echo "CHANGELOG.md has no section for $TAG"; exit 1; }
+          prev=$(gh release view --json tagName --jq .tagName) # the latest published release
+          scripts/release-notes.sh "$TAG" "$prev" > notes.md
       # Draft: nothing is public until someone presses Publish on the release page.
       - run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Shard $TAG" --notes-file notes.md
 
@@ -137,10 +137,20 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/download-artifact@v7
         with:
           path: bundles
+      # Signed proof that these files came from this workflow; see SECURITY.md for how to check it.
+      - uses: actions/attest@v4
+        with:
+          subject-path: |
+            bundles/*/dmg/*.dmg
+            bundles/*/nsis/*.exe
+            bundles/*/deb/*.deb
+            bundles/*/rpm/*.rpm
       - run: gh release upload "${{ github.ref_name }}" --repo "${{ github.repository }}" --clobber bundles/*/dmg/*.dmg bundles/*/nsis/*.exe bundles/*/deb/*.deb bundles/*/rpm/*.rpm

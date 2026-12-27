@@ -82,7 +82,9 @@ Run `pnpm release` to build `Shard.app` with an ad-hoc signature. No signing cer
 ## Releasing
 
 1. Set the same version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`,
-   and add a `## 1.2.3` section to `CHANGELOG.md`; it becomes the release notes.
+   and add a `## 1.2.3` section to `CHANGELOG.md`, grouped under `### New`, `### Fixes` and
+   `### Security`. It becomes the release notes; `scripts/release-notes.sh v1.2.3 v1.2.2` shows
+   the whole page.
 2. Push a tag: `git tag v1.2.3 && git push origin v1.2.3`. The tag must match
    `tauri.conf.json`.
 3. `.github/workflows/build.yml` builds all three systems and attaches the installers to a
