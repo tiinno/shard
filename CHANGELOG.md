@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.7
 
 - Updated Tauri to 2.13 and the other libraries. This clears every known security advisory in
   the Rust and JavaScript packages Shard is built from.
