@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.6
 
 - Security: SQLite is updated from 3.46.0 to 3.54.1. Before, opening a crafted SQLite file
   together with its `-wal` file could show leftover data from Shard's memory in query results
