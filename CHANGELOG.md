@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.5
 
 - If you forget the master password, you can reset the password vault from the unlock window.
   Your connections stay; you enter their passwords again.
