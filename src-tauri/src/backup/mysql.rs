@@ -5,7 +5,7 @@
 
 use futures_util::TryStreamExt;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
-use sqlx::{Executor, Row};
+use sqlx::{AssertSqlSafe, Executor, Row};
 
 use super::{Content, Header, Job, Output, Selection, Summary, topo};
 use crate::driver::Result;
@@ -69,7 +69,7 @@ pub fn strip_definer(sql: &str) -> Option<String> {
 
 /// Run a statement over the text protocol (any statement kind) and read every column as text.
 async fn rows(c: &mut MySqlConnection, sql: &str) -> Result<Vec<Vec<Option<String>>>> {
-    let rs = c.fetch_all(sql).await.map_err(err)?;
+    let rs = c.fetch_all(AssertSqlSafe(sql)).await.map_err(err)?;
     rs.iter()
         .map(|r| (0..r.len()).map(|i| r.try_get_unchecked::<Option<String>, _>(i).map_err(err)).collect())
         .collect()
@@ -80,7 +80,7 @@ async fn show_create(c: &mut MySqlConnection, sql: &str, col: usize) -> Result<O
     Ok(rows(c, sql).await?.into_iter().next().and_then(|mut r| r.get_mut(col).and_then(Option::take)))
 }
 
-async fn names(c: &mut MySqlConnection, sql: &str, db: &str) -> Result<Vec<(String, String)>> {
+async fn names(c: &mut MySqlConnection, sql: &'static str, db: &str) -> Result<Vec<(String, String)>> {
     sqlx::query_as(sql).bind(db).fetch_all(&mut *c).await.map_err(err)
 }
 
@@ -283,7 +283,7 @@ async fn insert_rows(c: &mut MySqlConnection, db: &str, table: &str, out: &mut O
     let values = cols.iter().map(|(n, t)| literal(n, t)).collect::<Vec<_>>().join(", ");
     let prefix = format!("INSERT INTO {} ({list}) VALUES\n", quote_ident(table));
     let sql = format!("SELECT CONCAT_WS(', ', {values}) FROM {}.{}", quote_ident(db), quote_ident(table));
-    let mut stream = c.fetch(sql.as_str());
+    let mut stream = c.fetch(AssertSqlSafe(sql));
     let mut batch = String::new();
     let mut n = 0u32;
     while let Some(row) = stream.try_next().await.map_err(err)? {

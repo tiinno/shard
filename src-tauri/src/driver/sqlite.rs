@@ -51,7 +51,7 @@ impl Driver for Sqlite {
              ORDER BY 1",
             self.quote_ident(schema)
         );
-        sqlx::query_scalar(&sql).fetch_all(&self.pool).await.map_err(err)
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).fetch_all(&self.pool).await.map_err(err)
     }
 
     async fn columns(&self, schema: &str, table: &str) -> Result<Vec<ColumnInfo>> {

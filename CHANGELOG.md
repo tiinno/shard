@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Security: SQLite is updated from 3.46.0 to 3.54.1. Before, opening a crafted SQLite file
+  together with its `-wal` file could show leftover data from Shard's memory in query results
+  (CVE-2026-119375).
+
 ## 0.1.5
 
 - If you forget the master password, you can reset the password vault from the unlock window.

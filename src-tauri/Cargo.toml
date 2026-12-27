@@ -4,7 +4,7 @@ version = "0.1.5"
 description = "Lightweight database client"
 license = "GPL-3.0-only"
 edition = "2024"
-rust-version = "1.86"
+rust-version = "1.94"
 
 [lib]
 # The `_lib` suffix keeps the lib name distinct from the bin name (cargo#8519 on Windows).
@@ -18,7 +18,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-native-tls", "postgres", "sqlite", "mysql"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-native-tls", "postgres", "sqlite", "mysql"] }
 tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread"] }
 async-trait = "0.1"
 argon2 = "0.5"

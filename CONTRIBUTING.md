@@ -15,9 +15,9 @@ pnpm install
 cargo tauri dev        # or: pnpm tauri dev (the local CLI is pinned to 2.11)
 ```
 
-`rust-toolchain.toml` pins `stable` (tested with 1.86). The Tauri crates resolve to versions
-that support that compiler, so `@tauri-apps/api` is pinned to the same minor (2.11). With
-rustc 1.86, install the CLI with `cargo install tauri-cli --version 2.11.5 --locked`.
+`rust-toolchain.toml` pins Rust 1.94, the oldest version sqlx 0.9 supports; rustup installs it on
+the first build. `@tauri-apps/api` is pinned to the same minor as the Tauri crates (2.11), so
+install the CLI with `cargo install tauri-cli --version 2.11.5 --locked`.
 
 Linux also needs: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 libssl-dev libdbus-1-dev`. The password vault does not need GNOME Keyring, KWallet, or another

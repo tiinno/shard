@@ -69,6 +69,14 @@ async fn empty_result_keeps_header_and_dml_counts_rows() {
     assert_eq!(dml.rows_affected, 2);
 }
 
+/// CVE-2026-119375: before 3.54.0 a crafted database and `-wal` pair leaks process memory.
+#[tokio::test]
+async fn bundled_sqlite_has_the_wal_fix() {
+    let v = run_all(&memory_db().await, "SELECT sqlite_version()").await.unwrap().rows[0][0].clone().unwrap();
+    let minor: u32 = v.split('.').nth(1).unwrap().parse().unwrap();
+    assert!(v.starts_with("3.") && minor >= 54, "{v}");
+}
+
 #[tokio::test]
 async fn surfaces_sql_errors() {
     let db = memory_db().await;
@@ -122,6 +130,13 @@ async fn generated_update_round_trips() {
     assert!(update_sql(&db, "main", "person", "name", Some("x"), &null_key).unwrap_err().contains("NULL"));
 }
 
+/// Column names and types; an empty result must show the same ones.
+async fn header(db: &dyn Driver, sql: &str) -> Vec<(String, String)> {
+    let columns = run_all(db, sql).await.unwrap().columns;
+    assert!(!columns.is_empty());
+    columns.into_iter().map(|c| (c.name, c.type_name)).collect()
+}
+
 /// Runs only with DBCRAFT_PG_URL set, e.g. postgres://postgres:pw@localhost:54329/postgres
 #[tokio::test]
 async fn postgres_smoke() {
@@ -137,6 +152,7 @@ async fn postgres_smoke() {
     .unwrap();
     assert!(db.schemas().await.unwrap().contains(&"public".to_string()));
     assert!(db.tables("public").await.unwrap().contains(&"dbcraft_t".to_string()));
+    assert_eq!(header(&db, "SELECT * FROM dbcraft_t WHERE id < 0").await, header(&db, "SELECT * FROM dbcraft_t").await);
     let cols = db.columns("public", "dbcraft_t").await.unwrap();
     assert!(cols[0].primary_key && !cols[1].primary_key);
     assert_eq!(cols[1].data_type, "numeric(10,2)");
@@ -312,6 +328,7 @@ async fn mysql_smoke() {
     assert!(db.schemas().await.unwrap().contains(&schema));
     assert!(!db.schemas().await.unwrap().contains(&"mysql".to_string()), "system schemas are hidden");
     assert!(db.tables(&schema).await.unwrap().contains(&"dbcraft_t".to_string()));
+    assert_eq!(header(&db, "SELECT * FROM dbcraft_t WHERE id < 0").await, header(&db, "SELECT * FROM dbcraft_t").await);
     let cols = db.columns(&schema, "dbcraft_t").await.unwrap();
     assert!(cols[0].primary_key && !cols[0].nullable && !cols[1].primary_key && cols[1].nullable);
     assert_eq!(cols[1].data_type, "decimal(10,2)");

@@ -133,7 +133,7 @@ async fn postgres_round_trip() {
     let base: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
     let mut admin = sqlx::postgres::PgConnection::connect_with(&base).await.unwrap();
     for db in ["dbcraft_bk_src", "dbcraft_bk_dst", "dbcraft_bk_bad"] {
-        sqlx::query(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")).execute(&mut admin).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)"))).execute(&mut admin).await.unwrap();
     }
     sqlx::query("DROP ROLE IF EXISTS dbcraft_app").execute(&mut admin).await.unwrap();
     let fixture = temp("fixture.sql");
@@ -220,7 +220,7 @@ async fn postgres_cancel_mid_stream() {
     let base: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
     let mut admin = sqlx::postgres::PgConnection::connect_with(&base).await.unwrap();
     for db in ["dbcraft_bk_big", "dbcraft_bk_big2", "dbcraft_bk_big3"] {
-        sqlx::query(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")).execute(&mut admin).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)"))).execute(&mut admin).await.unwrap();
     }
     sqlx::query("CREATE DATABASE dbcraft_bk_big").execute(&mut admin).await.unwrap();
     sqlx::query("CREATE DATABASE dbcraft_bk_big2").execute(&mut admin).await.unwrap();
@@ -280,7 +280,7 @@ async fn postgres_cancel_mid_stream() {
     let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'dbcraft_bk_big3')").fetch_one(&mut admin).await.unwrap();
     assert!(!exists);
     for db in ["dbcraft_bk_big", "dbcraft_bk_big2"] {
-        sqlx::query(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")).execute(&mut admin).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)"))).execute(&mut admin).await.unwrap();
     }
     admin.close().await.unwrap();
 }
@@ -307,7 +307,7 @@ async fn mysql_round_trip() {
     let base: sqlx::mysql::MySqlConnectOptions = url.parse().unwrap();
     let mut admin = sqlx::mysql::MySqlConnection::connect_with(&base).await.unwrap();
     for db in ["dbcraft_my_src", "dbcraft_my_dst", "dbcraft_my_bad"] {
-        admin.execute(format!("DROP DATABASE IF EXISTS {db}").as_str()).await.unwrap();
+        admin.execute(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {db}"))).await.unwrap();
     }
     admin.execute("CREATE DATABASE dbcraft_my_src CHARACTER SET utf8mb4").await.unwrap();
     let src = base.clone().database("dbcraft_my_src");
@@ -430,6 +430,6 @@ async fn mysql_round_trip() {
     let _ = d.close().await;
     let _ = c.close().await;
     for db in ["dbcraft_my_src", "dbcraft_my_dst", "dbcraft_my_md"] {
-        admin.execute(format!("DROP DATABASE {db}").as_str()).await.unwrap();
+        admin.execute(sqlx::AssertSqlSafe(format!("DROP DATABASE {db}"))).await.unwrap();
     }
 }

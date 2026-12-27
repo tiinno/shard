@@ -51,10 +51,10 @@ async fn connection_id(conn: &mut MySqlConnection) -> Result<u64> {
 #[async_trait]
 impl Driver for MySql {
     async fn schemas(&self) -> Result<Vec<String>> {
-        sqlx::query_scalar(&format!(
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT CAST(schema_name AS CHAR) FROM information_schema.schemata
              WHERE schema_name NOT IN {SYSTEM_SCHEMAS} ORDER BY 1"
-        ))
+        )))
         .fetch_all(&self.pool)
         .await
         .map_err(err)

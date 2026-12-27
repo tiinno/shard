@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use futures_util::TryStreamExt;
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 
 use super::{Content, Header, Job, Output, Selection, Summary, quote_ident, topo};
@@ -46,7 +46,7 @@ async fn strings<T: sqlx::Type<sqlx::Postgres> + for<'q> sqlx::Encode<'q, sqlx::
     sql: &str,
     param: T,
 ) -> Result<Vec<String>> {
-    sqlx::query_scalar(sql).bind(param).fetch_all(&mut *c).await.map_err(err)
+    sqlx::query_scalar(AssertSqlSafe(sql)).bind(param).fetch_all(&mut *c).await.map_err(err)
 }
 
 async fn dump_on(c: &mut PgConnection, sel: &Selection, out: &mut Output, job: &Job) -> Result<Summary> {
@@ -107,7 +107,7 @@ async fn dump_on(c: &mut PgConnection, sel: &Selection, out: &mut Output, job: &
         let seqs = sequences(c, schemas, &oids).await?;
         section(out, "Sequences", &seqs.iter().map(|s| s.create.clone()).collect::<Vec<_>>())?;
 
-        let funcs: Vec<(String, bool)> = sqlx::query_as(&format!(
+        let funcs: Vec<(String, bool)> = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT pg_get_functiondef(p.oid) || ';',
                     EXISTS (SELECT 1 FROM pg_depend d
                             WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
@@ -119,7 +119,7 @@ async fn dump_on(c: &mut PgConnection, sel: &Selection, out: &mut Output, job: &
              WHERE n.nspname = ANY($1) AND p.prokind IN ('f','p','w') AND {}
              ORDER BY p.oid",
             not_ext("pg_proc", "p.oid")
-        ))
+        )))
         .bind(schemas)
         .fetch_all(&mut *c)
         .await
@@ -208,7 +208,7 @@ async fn dump_on(c: &mut PgConnection, sel: &Selection, out: &mut Output, job: &
             section(out, "Materialized view data", &refresh)?;
         }
         section(out, "Comments", &strings(c, COMMENTS, &oids).await?)?;
-        let skipped: Vec<(String, i64)> = sqlx::query_as(&skipped_sql()).bind(schemas).bind(&oids).fetch_all(&mut *c).await.map_err(err)?;
+        let skipped: Vec<(String, i64)> = sqlx::query_as(AssertSqlSafe(skipped_sql())).bind(schemas).bind(&oids).fetch_all(&mut *c).await.map_err(err)?;
         for (what, n) in skipped.into_iter().filter(|(_, n)| *n > 0) {
             warnings.push(format!("{n} {what} not included"));
         }
@@ -233,7 +233,7 @@ fn section(out: &mut Output, title: &str, stmts: &[String]) -> Result<()> {
 }
 
 async fn relations(c: &mut PgConnection, sel: &Selection, warnings: &mut Vec<String>) -> Result<Vec<Rel>> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(AssertSqlSafe(format!(
         "SELECT c.oid::int8, n.nspname::text, c.relname::text, c.relkind::text, c.oid::regclass::text,
                 CASE WHEN c.relispartition THEN (SELECT i.inhparent::int8 FROM pg_inherits i WHERE i.inhrelid = c.oid) END,
                 c.relpersistence = 'u'
@@ -241,7 +241,7 @@ async fn relations(c: &mut PgConnection, sel: &Selection, warnings: &mut Vec<Str
          WHERE n.nspname = ANY($1) AND c.relkind IN ('r','p','v','m','f') AND {}
          ORDER BY c.oid",
         not_ext("pg_class", "c.oid")
-    ))
+    )))
     .bind(&sel.schemas)
     .fetch_all(&mut *c)
     .await
@@ -318,7 +318,7 @@ struct Seq {
 
 /// Standalone and serial sequences; identity sequences come with their column.
 async fn sequences(c: &mut PgConnection, schemas: &[String], oids: &[i64]) -> Result<Vec<Seq>> {
-    let rows: Vec<(String, Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(&format!(
+    let rows: Vec<(String, Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT format('CREATE SEQUENCE %s AS %s INCREMENT BY %s MINVALUE %s MAXVALUE %s START WITH %s CACHE %s%s;',
                        c.oid::regclass, format_type(s.seqtypid, NULL), s.seqincrement, s.seqmin, s.seqmax, s.seqstart,
                        s.seqcache, CASE WHEN s.seqcycle THEN ' CYCLE' ELSE '' END),
@@ -333,7 +333,7 @@ async fn sequences(c: &mut PgConnection, schemas: &[String], oids: &[i64]) -> Re
          WHERE n.nspname = ANY($1) AND NOT EXISTS
            (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype IN ('i','e'))
          ORDER BY c.oid"
-    ))
+    )))
     .bind(schemas)
     .fetch_all(&mut *c)
     .await

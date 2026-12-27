@@ -10,7 +10,7 @@ use serde::Deserialize;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
-use sqlx::{ConnectOptions, Connection};
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection};
 
 use super::split::{Splitter, Stmt, is_transaction_control};
 use super::{Content, Header, Job, Summary, quote_ident};
@@ -69,7 +69,7 @@ fn open(file: &Path, sqlite: bool) -> Result<(Splitter<BufReader<std::fs::File>>
 /// One statement over the simple-query protocol: no prepare, so any statement kind runs.
 /// (`sqlx::raw_sql` would do the same but its future is not `Send` for Tauri commands.)
 async fn exec(c: &mut PgConnection, sql: &str) -> std::result::Result<(), sqlx::Error> {
-    sqlx::Executor::execute(c, sql).await.map(|_| ())
+    sqlx::Executor::execute(c, AssertSqlSafe(sql)).await.map(|_| ())
 }
 
 fn failed(s: &Stmt, e: impl std::fmt::Display) -> String {
@@ -129,13 +129,13 @@ pub async fn postgres(opts: &PgConnectOptions, file: &Path, mode: &Mode, job: &J
                 return Err("enter a name for the new database".into());
             }
             let mut admin = super::pg_connect(opts, job).await?;
-            sqlx::query(&format!("CREATE DATABASE {}", quote_ident(name))).execute(&mut admin).await.map_err(err)?;
+            sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {}", quote_ident(name)))).execute(&mut admin).await.map_err(err)?;
             let r = run_pg(&opts.clone().database(name), file, Vec::new(), job).await;
             if let Err(e) = r {
                 // Nothing half-restored is left behind. WITH (FORCE) needs Postgres 13.
                 let q = quote_ident(name);
-                let dropped = sqlx::query(&format!("DROP DATABASE IF EXISTS {q} WITH (FORCE)")).execute(&mut admin).await.is_ok()
-                    || sqlx::query(&format!("DROP DATABASE IF EXISTS {q}")).execute(&mut admin).await.is_ok();
+                let dropped = sqlx::query(AssertSqlSafe(format!("DROP DATABASE IF EXISTS {q} WITH (FORCE)"))).execute(&mut admin).await.is_ok()
+                    || sqlx::query(AssertSqlSafe(format!("DROP DATABASE IF EXISTS {q}"))).execute(&mut admin).await.is_ok();
                 let _ = admin.close().await;
                 return Err(if dropped { e } else { format!("{e}\nThe new database {q} could not be dropped; drop it by hand.") });
             }
@@ -319,7 +319,7 @@ pub async fn mysql(opts: &MySqlConnectOptions, file: &Path, mode: &Mode, job: &J
             }
             let q = super::mysql::quote_ident(name);
             let mut admin = super::mysql_connect(opts, job).await?;
-            let created = sqlx::Executor::execute(&mut admin, format!("CREATE DATABASE {q}").as_str()).await.map_err(err);
+            let created = sqlx::Executor::execute(&mut admin, AssertSqlSafe(format!("CREATE DATABASE {q}"))).await.map_err(err);
             super::mysql_close(admin, job).await;
             created?;
             let r = run_mysql(&opts.clone().database(name), file, true, job).await;
@@ -328,7 +328,7 @@ pub async fn mysql(opts: &MySqlConnectOptions, file: &Path, mode: &Mode, job: &J
                 // an idle one during a long restore.
                 let dropped = match super::mysql_connect(opts, job).await {
                     Ok(mut c) => {
-                        let ok = sqlx::Executor::execute(&mut c, format!("DROP DATABASE IF EXISTS {q}").as_str()).await.is_ok();
+                        let ok = sqlx::Executor::execute(&mut c, AssertSqlSafe(format!("DROP DATABASE IF EXISTS {q}"))).await.is_ok();
                         super::mysql_close(c, job).await;
                         ok
                     }
@@ -388,7 +388,7 @@ async fn run_mysql_on(c: &mut MySqlConnection, file: &Path, retarget: bool, job:
         if let Some(old) = old.as_deref().filter(|_| upper.contains(" VIEW ")) {
             sql = sql.replace(old, "");
         }
-        sqlx::Executor::execute(&mut *c, sql.as_str()).await.map_err(|e| failed(&stmt, e))?;
+        sqlx::Executor::execute(&mut *c, AssertSqlSafe(sql)).await.map_err(|e| failed(&stmt, e))?;
     }
     job.progress(size, size, "done");
     Ok(skipped.into_summary(split.meta_skipped))
@@ -446,7 +446,7 @@ async fn run_sqlite_on(c: &mut SqliteConnection, file: &Path, job: &Job) -> Resu
         if stmt.copy {
             return Err(failed(&stmt, "COPY is Postgres-only; this file is not a SQLite backup"));
         }
-        sqlx::Executor::execute(&mut *c, stmt.sql.as_str()).await.map_err(|e| failed(&stmt, e))?;
+        sqlx::Executor::execute(&mut *c, AssertSqlSafe(stmt.sql.as_str())).await.map_err(|e| failed(&stmt, e))?;
     }
     job.check()?;
     sqlx::query("COMMIT").execute(&mut *c).await.map_err(|e| format!("COMMIT: {e}"))?;

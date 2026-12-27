@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use sqlx::{Column as _, ColumnIndex, Database, Decode, Either, Executor, Row as _, TypeInfo};
+use sqlx::{AssertSqlSafe, Column as _, ColumnIndex, Database, Decode, Either, Executor, Row as _, SqlSafeStr, Statement, TypeInfo};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
@@ -48,7 +48,7 @@ impl ServerCancel {
             }
             ServerCancel::MySql(opts, id) => {
                 let mut conn = sqlx::MySqlConnection::connect_with(opts).await.map_err(fail)?;
-                conn.execute(format!("KILL QUERY {id}").as_str()).await.map_err(fail)?;
+                conn.execute(AssertSqlSafe(format!("KILL QUERY {id}"))).await.map_err(fail)?;
                 let _ = conn.close().await;
                 Ok(true)
             }
@@ -192,7 +192,7 @@ where
         let mut failed = None;
         let mut gone = false;
         {
-            let mut stream = (&mut *conn).fetch_many(sql.as_str());
+            let mut stream = (&mut *conn).fetch_many(AssertSqlSafe(sql.as_str()));
             while let Some(item) = stream.next().await {
                 match item {
                     Err(e) => {
@@ -236,9 +236,9 @@ where
             return;
         }
         if !sent_columns {
-            // An empty SELECT still has a header; describe fails harmlessly for scripts/DML.
-            if let Ok(d) = (&mut *conn).describe(sql.as_str()).await {
-                let _ = tx.send(Msg::Columns(to_columns(d.columns()))).await;
+            // An empty SELECT still has a header; prepare fails harmlessly for scripts/DML.
+            if let Ok(s) = (&mut *conn).prepare(AssertSqlSafe(sql).into_sql_str()).await {
+                let _ = tx.send(Msg::Columns(to_columns(s.columns()))).await;
             }
         }
         let _ = tx.send(Msg::Done(affected)).await;
@@ -280,7 +280,7 @@ where
     }
 
     /// Run `sql` (COMMIT or ROLLBACK) and open the next transaction.
-    async fn finish(&self, sql: &str) -> Result<()> {
+    async fn finish(&self, sql: &'static str) -> Result<()> {
         let mut conn = self.conn.lock().await;
         let c = &mut *conn;
         if sql == "COMMIT" {

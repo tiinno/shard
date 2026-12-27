@@ -125,7 +125,7 @@ async fn insert_rows(c: &mut SqliteConnection, table: &str, out: &mut Output, jo
     let values = cols.iter().map(|c| format!("quote({})", quote_ident(c))).collect::<Vec<_>>().join(" || ', ' || ");
     let prefix = format!("INSERT INTO {} ({list}) VALUES (", quote_ident(table));
     let sql = format!("SELECT {values} FROM {}", quote_ident(table));
-    let mut rows = sqlx::query_scalar::<_, String>(&sql).fetch(&mut *c);
+    let mut rows = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql)).fetch(&mut *c);
     let mut n = 0u32;
     while let Some(row) = rows.try_next().await.map_err(err)? {
         n = n.wrapping_add(1);
