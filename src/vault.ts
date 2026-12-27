@@ -20,7 +20,7 @@ export class VaultPromptCancelled extends Error {
   }
 }
 
-/** Turns exact vault errors into one shared prompt, then replays each waiting IPC call once. */
+/** Turns exact vault errors into one shared prompt, then replays each waiting IPC call. */
 export class VaultGate {
   private pending: Pending | undefined;
   private readonly listeners = new Set<() => void>();
@@ -39,7 +39,8 @@ export class VaultGate {
       const mode = vaultPromptFor(error);
       if (!mode) throw error;
       await this.request(mode);
-      return call<T>(command, args);
+      // Through the gate again: after a reset, saving a password still needs a new vault.
+      return this.invoke<T>(command, args, call);
     }
   }
 
@@ -114,3 +115,5 @@ export const vaultInvoke = <T>(command: string, args?: Record<string, unknown>) 
 /** Bypasses the gate so a failed password leaves the current prompt open. */
 export const unlockVault = (mode: VaultPrompt, master: string, call: Invoke = invoke) =>
   call<void>("unlock_vault", { master, create: mode === "setup" });
+
+export const resetVault = () => invoke<void>("reset_vault");

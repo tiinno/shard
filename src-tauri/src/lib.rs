@@ -98,6 +98,12 @@ async fn unlock_vault(app: State<'_, App>, master: String, create: bool) -> Resu
     let vault = app.store.vault.clone();
     tauri::async_runtime::spawn_blocking(move || vault.unlock(master, create)).await.map_err(|_| "vault worker failed".to_string())?
 }
+
+#[tauri::command]
+fn reset_vault(app: State<'_, App>) -> Result<()> {
+    app.store.vault.reset()
+}
+
 #[tauri::command]
 fn list_connections(app: State<'_, App>) -> Result<Vec<ConnConfig>> {
     app.store.list()
@@ -390,6 +396,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             unlock_vault,
+            reset_vault,
             list_connections,
             save_connection,
             update_connection,

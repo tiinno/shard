@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- If you forget the master password, you can reset the password vault from the unlock window.
+  Your connections stay; you enter their passwords again.
+- A connection whose password was in the system's Keychain can be deleted without setting up a
+  password vault first.
+- When a connection fails and no password is saved for it, the error now says so.
+
 ## 0.1.4
 
 - Shard now stores saved database passwords in an encrypted local vault. Set a master

@@ -108,8 +108,31 @@ impl Vault {
         }
     }
 
+    /// Forget every saved password, for a lost master password. The encrypted file is moved
+    /// aside, not deleted, in case the master password turns up later.
+    pub fn reset(&self) -> Result<(), String> {
+        let _file_lock = self.exclusive_lock()?;
+        if self.vault_exists()? {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_millis();
+            std::fs::rename(&self.path, self.path.with_file_name(format!("vault-old-{now}.json")))
+                .map_err(|e| format!("could not reset vault: {e}"))?;
+        }
+        *self
+            .key
+            .lock()
+            .map_err(|_| "vault state is unavailable".to_string())? = None;
+        Ok(())
+    }
+
+    /// Without a vault file nothing is saved, so there is nothing to unlock either.
     pub fn get(&self, id: &str) -> Result<Option<String>, String> {
         let _file_lock = self.exclusive_lock()?;
+        if !self.vault_exists()? {
+            return Ok(None);
+        }
         self.require_vault()?;
         let key = self.key_copy()?;
         let secrets = decrypt(&self.read_envelope()?, &key)?;
@@ -131,6 +154,9 @@ impl Vault {
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let _file_lock = self.exclusive_lock()?;
+        if !self.vault_exists()? {
+            return Ok(());
+        }
         self.require_vault()?;
         let key = self.key_copy()?;
         let envelope = self.read_envelope()?;
@@ -374,9 +400,10 @@ mod tests {
     fn locked_operations_have_stable_errors() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::new(dir.path());
-        assert_eq!(vault.get("db").unwrap_err(), SETUP_REQUIRED);
+        assert_eq!(vault.get("db").unwrap(), None);
         assert_eq!(vault.set("db", "secret").unwrap_err(), SETUP_REQUIRED);
-        assert_eq!(vault.remove("db").unwrap_err(), SETUP_REQUIRED);
+        vault.remove("db").unwrap();
+        assert!(!vault.path.exists());
 
         vault.unlock(MASTER.into(), true).unwrap();
         let restarted = Vault::new(dir.path());
@@ -425,6 +452,28 @@ mod tests {
         );
         assert_eq!(std::fs::read(&vault.path).unwrap(), before);
         assert_eq!(restarted.get("primary").unwrap_err(), LOCKED);
+    }
+
+    #[test]
+    fn reset_starts_over_and_keeps_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path());
+        vault.unlock(MASTER.into(), true).unwrap();
+        vault.set("primary", "s3cret").unwrap();
+        let before = std::fs::read(&vault.path).unwrap();
+
+        vault.reset().unwrap();
+        assert_eq!(vault.get("primary").unwrap(), None);
+        assert_eq!(vault.set("primary", "x").unwrap_err(), SETUP_REQUIRED);
+        let old = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.file_name().unwrap().to_string_lossy().starts_with("vault-old-"))
+            .unwrap();
+        assert_eq!(std::fs::read(old).unwrap(), before);
+
+        vault.unlock("a different master password".into(), true).unwrap();
+        assert_eq!(vault.get("primary").unwrap(), None);
     }
 
     #[test]

@@ -14,7 +14,8 @@ Useful to know:
   XChaCha20-Poly1305. The vault file cannot exceed 16 MiB.
 - The master password must have at least 12 Unicode characters. Shard prompts for it when a saved
   password is first needed in an app process. After a successful unlock, the vault stays unlocked
-  until that process exits. Shard provides no master password reset or recovery.
+  until that process exits. A master password cannot be recovered; resetting the vault drops every
+  saved password and keeps the old encrypted file as `vault-old-<number>.json`.
 - Shard does not import, read, modify, or delete existing macOS Keychain, Windows Credential
   Manager, or Linux Secret Service entries. Re-enter the database password when you edit an old
   saved connection.

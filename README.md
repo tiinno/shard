@@ -67,10 +67,13 @@ updates; watch this repo's releases to hear about new versions ([changelog](CHAN
 `vault.json` file in the same folder. Query history (SQL text, not results) is in the app's local
 storage.
 
-The first action that needs a saved database password prompts you to create or unlock the vault.
+Saving the first database password prompts you to create the vault; using one prompts you to unlock it.
 The master password must have at least 12 Unicode characters. After a successful unlock, Shard
-does not prompt again until the app process exits. Shard does not reset or recover a master
-password.
+does not prompt again until the app process exits.
+
+A master password cannot be recovered. If you forget it, click **Forgot it? Reset vault…** in the
+unlock window, then enter your database passwords again. Your connections stay. The old encrypted
+vault is kept next to `vault.json` as `vault-old-<number>.json`; delete it when you no longer need it.
 
 Shard does not import, read, modify, or delete existing macOS Keychain, Windows Credential
 Manager, or Linux Secret Service entries. To use an old saved connection that relied on one of

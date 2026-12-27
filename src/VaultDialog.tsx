@@ -1,6 +1,7 @@
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { FormEvent, useEffect, useState, useSyncExternalStore } from "react";
 import { Modal } from "./Modal";
-import { MIN_MASTER_CHARACTERS, unlockVault, validateVaultSetup, vaultGate, vaultUnlockError } from "./vault";
+import { MIN_MASTER_CHARACTERS, resetVault, unlockVault, validateVaultSetup, vaultGate, vaultUnlockError } from "./vault";
 
 export function VaultDialog() {
   const mode = useSyncExternalStore(vaultGate.subscribe, vaultGate.getSnapshot);
@@ -42,6 +43,24 @@ export function VaultDialog() {
     } catch (cause) {
       setMaster("");
       setConfirmation("");
+      setError(vaultUnlockError(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reset = async () => {
+    setError("");
+    try {
+      const ok = await confirm("Reset the password vault? You will have to enter every saved database password again. Your connections stay.", {
+        title: "Reset password vault",
+        kind: "warning",
+      });
+      if (!ok) return;
+      setBusy(true);
+      await resetVault();
+      vaultGate.complete();
+    } catch (cause) {
       setError(vaultUnlockError(cause));
     } finally {
       setBusy(false);
@@ -100,6 +119,11 @@ export function VaultDialog() {
           </div>
         )}
         <div className="actions">
+          {!setup && (
+            <button type="button" className="link reset" disabled={busy} onClick={reset}>
+              Forgot it? Reset vault…
+            </button>
+          )}
           <button type="button" disabled={busy} onClick={close}>
             Cancel
           </button>

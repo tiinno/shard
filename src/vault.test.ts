@@ -63,6 +63,23 @@ test("setup takes precedence when concurrent errors disagree", async () => {
   await Promise.all([locked, setup]);
 });
 
+test("a call that needs a new vault after a reset prompts for setup", async () => {
+  const gate = new VaultGate();
+  const errors = [VAULT_LOCKED, VAULT_SETUP_REQUIRED];
+  const saved = gate.invoke<string>("update_connection", undefined, (async () => {
+    const error = errors.shift();
+    if (error) throw error;
+    return "saved";
+  }) as Parameters<VaultGate["invoke"]>[2]);
+  await settle();
+  assert.equal(gate.getSnapshot(), "unlock");
+  gate.complete();
+  await new Promise((done) => setTimeout(done));
+  assert.equal(gate.getSnapshot(), "setup");
+  gate.complete();
+  assert.equal(await saved, "saved");
+});
+
 test("cancel rejects every waiter without retrying", async () => {
   const gate = new VaultGate();
   let attempts = 0;

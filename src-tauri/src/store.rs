@@ -11,6 +11,8 @@ use sqlx::postgres::PgConnectOptions;
 use crate::driver::{Driver, Result, mysql::MySql, postgres::Postgres, sqlite::Sqlite};
 
 const REENTER_PASSWORD: &str = "edit connection and re-enter password";
+const NO_PASSWORD: &str =
+    "No password is saved for this connection. If the server needs one, edit the connection and enter it.";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -327,11 +329,14 @@ pub fn mysql_options(url: &str, password: Option<String>) -> Result<MySqlConnect
 }
 
 pub async fn open(target: &Target, password: Option<String>) -> Result<Arc<dyn Driver>> {
-    Ok(match target {
-        Target::Postgres { url } => Arc::new(Postgres::connect(pg_options(url, password)?).await?),
-        Target::Mysql { url } => Arc::new(MySql::connect(mysql_options(url, password)?).await?),
-        Target::Sqlite { path } => Arc::new(Sqlite::open_file(path).await?),
-    })
+    let hint = password.is_none();
+    let opened: Result<Arc<dyn Driver>> = match target {
+        Target::Postgres { url } => Postgres::connect(pg_options(url, password)?).await.map(|d| Arc::new(d) as _),
+        Target::Mysql { url } => MySql::connect(mysql_options(url, password)?).await.map(|d| Arc::new(d) as _),
+        Target::Sqlite { path } => return Ok(Arc::new(Sqlite::open_file(path).await?)),
+    };
+    // Connections from before the vault may have had a keychain password, which is never read.
+    opened.map_err(|e| if hint { format!("{e}. {NO_PASSWORD}") } else { e })
 }
 
 #[cfg(test)]
@@ -616,6 +621,47 @@ mod tests {
             }])
             .unwrap();
         assert_eq!(store.password("missing").unwrap_err(), REENTER_PASSWORD);
+    }
+
+    #[test]
+    fn a_lost_or_missing_vault_never_blocks_deleting_a_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let target = Target::Postgres {
+            url: "postgres://bob@db/app".into(),
+        };
+        let conn = |id: &str| ConnConfig {
+            id: id.into(),
+            name: id.into(),
+            env: None,
+            passwordless: false,
+            target: target.clone(),
+        };
+        // Saved by 0.1.3 with its password in the keychain: there is no vault yet.
+        store.write(&[conn("old"), conn("kept")]).unwrap();
+        assert_eq!(store.password("old").unwrap_err(), REENTER_PASSWORD);
+        store.delete("old").unwrap();
+        assert!(!dir.path().join("vault.json").exists());
+
+        unlock(&store, true);
+        store.vault.set("kept", "secret").unwrap();
+        let forgotten = Store::new(dir.path());
+        assert_eq!(forgotten.delete("kept").unwrap_err(), "VAULT_LOCKED");
+        forgotten.vault.reset().unwrap();
+        assert_eq!(forgotten.password("kept").unwrap_err(), REENTER_PASSWORD);
+        forgotten.delete("kept").unwrap();
+        assert!(forgotten.list().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_connection_without_a_password_says_so() {
+        // Port 1 refuses at once; no server is needed.
+        let target = Target::Mysql {
+            url: "mysql://bob@127.0.0.1:1/app".into(),
+        };
+        let error = |password| async { open(&target, password).await.err().unwrap() };
+        assert!(error(None).await.ends_with(NO_PASSWORD));
+        assert!(!error(Some("pw".into())).await.contains(NO_PASSWORD));
     }
 
     #[test]
