@@ -36,6 +36,9 @@ cd .. && pnpm test                                      # statement splitter (no
 The server tests create and drop tables and databases, so point them at a throwaway server.
 CI runs them against Postgres 16 and MySQL 8.4.
 
+`.github/workflows/audit.yml` checks both lockfiles for known vulnerabilities every Monday and when
+they change. If it fails, update the package it names.
+
 ## Layout
 
 - `src-tauri/src/driver/`: the `Driver` / `Cursor` / `Cancel` traits plus the native sqlx

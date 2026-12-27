@@ -1,0 +1,26 @@
+name: audit
+
+# Checks both lockfiles against the OSV database of known vulnerabilities.
+on:
+  schedule:
+    - cron: '17 2 * * 1' # Mondays 02:17 UTC: new advisories appear without any change here
+  push:
+    branches: [master]
+    paths: &paths [src-tauri/Cargo.lock, pnpm-lock.yaml, .github/workflows/audit.yml]
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  osv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: google/osv-scanner-action/osv-scanner-action@v2.8.1
+        with:
+          scan-args: |-
+            --lockfile=src-tauri/Cargo.lock
+            --lockfile=pnpm-lock.yaml
