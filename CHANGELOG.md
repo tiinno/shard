@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Updated Tauri to 2.13 and the other libraries. This clears every known security advisory in
+  the Rust and JavaScript packages Shard is built from.
+
 ## 0.1.6
 
 - Security: SQLite is updated from 3.46.0 to 3.54.1. Before, opening a crafted SQLite file

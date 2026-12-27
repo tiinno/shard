@@ -1,0 +1,3 @@
+overrides:
+  # Glide's CSS tooling asks for 9.x, which has two advisories. Drop this once Glide moves on.
+  minimatch: ^11.0.8
