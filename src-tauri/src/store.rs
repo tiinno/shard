@@ -61,13 +61,24 @@ pub struct Store {
 /// The app id up to 0.1.8, which named the folders holding connections, vault and history.
 const OLD_ID: &str = "dev.dbcraft.app";
 
-/// `dir`, after moving the old id's folder next to it there. An existing `dir` is never touched.
+/// `dir`, after moving the old id's folder next to it there. Never replace a populated folder.
 /// If the move fails, the old folder: an empty list would invite people to start a second vault.
 pub fn adopt_old(dir: PathBuf) -> PathBuf {
     let old = dir.with_file_name(OLD_ID);
     // On Windows the version just replaced can hold its files for a moment.
     for _ in 0..10 {
-        if dir.exists() || !old.exists() || std::fs::rename(&old, &dir).is_ok() {
+        if !old.is_dir() {
+            return dir;
+        }
+        if dir.exists() {
+            if dir.is_symlink() || !dir.read_dir().is_ok_and(|mut entries| entries.next().is_none()) {
+                return dir;
+            }
+            // Windows cannot rename a directory over an empty directory.
+            #[cfg(windows)]
+            let _ = std::fs::remove_dir(&dir);
+        }
+        if std::fs::rename(&old, &dir).is_ok() {
             return dir;
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -474,6 +485,19 @@ mod tests {
         // An older version run afterwards makes its own folder again; it must not replace this one.
         Store::new(&base.path().join(OLD_ID)).add("b".into(), None, Target::Sqlite { path: "/x".into() }, None).unwrap();
         assert_eq!(Store::new(&adopt_old(new)).list().unwrap()[0].id, id);
+    }
+
+    #[test]
+    fn empty_destination_does_not_hide_old_data() {
+        let base = tempfile::tempdir().unwrap();
+        let old = base.path().join(OLD_ID);
+        let new = base.path().join("new.id");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("history"), "saved").unwrap();
+        std::fs::create_dir(&new).unwrap();
+
+        assert_eq!(adopt_old(new.clone()), new);
+        assert_eq!(std::fs::read_to_string(new.join("history")).unwrap(), "saved");
     }
 
     #[cfg(unix)]

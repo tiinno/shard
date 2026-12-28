@@ -1,6 +1,7 @@
 pub mod backup;
 pub mod driver;
 pub mod store;
+mod update;
 mod vault;
 
 use std::collections::HashMap;
@@ -395,7 +396,15 @@ pub fn run() {
             let history = app.path().home_dir()?.join("Library/WebKit").join(&app.config().identifier);
             #[cfg(not(target_os = "macos"))]
             let history = app.path().app_local_data_dir()?;
-            store::adopt_old(history);
+            let history_dir = store::adopt_old(history.clone());
+            // WebKit on macOS always uses the bundle ID and cannot use a fallback path.
+            #[cfg(target_os = "macos")]
+            if history_dir != history {
+                let handle = app.handle().clone();
+                app.dialog().message("Could not move query history. Close other copies of Shard and try again.")
+                    .show(move |_| handle.exit(1));
+                return Ok(());
+            }
             app.manage(App {
                 store,
                 drivers: Default::default(),
@@ -404,7 +413,10 @@ pub fn run() {
                 sessions: Default::default(),
                 jobs: Default::default(),
             });
-            tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?.build()?;
+            let window = tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?;
+            #[cfg(not(target_os = "macos"))]
+            let window = window.data_directory(history_dir);
+            window.build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -435,6 +447,9 @@ pub fn run() {
             backup,
             restore,
             cancel_job,
+            update::begin_update,
+            update::download_update,
+            update::install_update,
             restart,
         ])
         .run(tauri::generate_context!())

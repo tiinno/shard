@@ -61,7 +61,13 @@ impl Drop for Secrets {
 pub struct Vault {
     path: PathBuf,
     lock_path: PathBuf,
-    key: Mutex<Option<Zeroizing<[u8; KEY_LEN]>>>,
+    key: Mutex<Option<UnlockedKey>>,
+}
+
+#[derive(Clone)]
+struct UnlockedKey {
+    salt: [u8; SALT_LEN],
+    bytes: Zeroizing<[u8; KEY_LEN]>,
 }
 
 impl Vault {
@@ -90,7 +96,7 @@ impl Vault {
             let salt = decode_array::<SALT_LEN>(&envelope.salt, "salt")?;
             let key = derive_key(master.as_bytes(), &salt)?;
             decrypt(&envelope, &key)?;
-            self.replace_key(key)
+            self.replace_key(UnlockedKey { salt, bytes: key })
         } else {
             if !create {
                 return Err("Vault is missing. Cancel and retry to set it up.".into());
@@ -104,7 +110,7 @@ impl Vault {
             let key = derive_key(master.as_bytes(), &salt)?;
             let envelope = encrypt(&Secrets::default(), &key, &salt)?;
             self.write_envelope(&envelope)?;
-            self.replace_key(key)
+            self.replace_key(UnlockedKey { salt, bytes: key })
         }
     }
 
@@ -133,23 +139,19 @@ impl Vault {
         if !self.vault_exists()? {
             return Ok(None);
         }
-        self.require_vault()?;
-        let key = self.key_copy()?;
-        let secrets = decrypt(&self.read_envelope()?, &key)?;
+        let (envelope, key) = self.unlocked_envelope()?;
+        let secrets = decrypt(&envelope, &key.bytes)?;
         Ok(secrets.0.get(id).cloned())
     }
 
     pub fn set(&self, id: &str, pw: &str) -> Result<(), String> {
         let _file_lock = self.exclusive_lock()?;
-        self.require_vault()?;
-        let key = self.key_copy()?;
-        let envelope = self.read_envelope()?;
-        let salt = decode_array::<SALT_LEN>(&envelope.salt, "salt")?;
-        let mut secrets = decrypt(&envelope, &key)?;
+        let (envelope, key) = self.unlocked_envelope()?;
+        let mut secrets = decrypt(&envelope, &key.bytes)?;
         if let Some(mut old) = secrets.0.insert(id.to_owned(), pw.to_owned()) {
             old.zeroize();
         }
-        self.write_envelope(&encrypt(&secrets, &key, &salt)?)
+        self.write_envelope(&encrypt(&secrets, &key.bytes, &key.salt)?)
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
@@ -157,16 +159,13 @@ impl Vault {
         if !self.vault_exists()? {
             return Ok(());
         }
-        self.require_vault()?;
-        let key = self.key_copy()?;
-        let envelope = self.read_envelope()?;
-        let salt = decode_array::<SALT_LEN>(&envelope.salt, "salt")?;
-        let mut secrets = decrypt(&envelope, &key)?;
+        let (envelope, key) = self.unlocked_envelope()?;
+        let mut secrets = decrypt(&envelope, &key.bytes)?;
         let Some(mut removed) = secrets.0.remove(id) else {
             return Ok(());
         };
         removed.zeroize();
-        self.write_envelope(&encrypt(&secrets, &key, &salt)?)
+        self.write_envelope(&encrypt(&secrets, &key.bytes, &key.salt)?)
     }
 
     fn exclusive_lock(&self) -> Result<File, String> {
@@ -192,19 +191,20 @@ impl Vault {
         Ok(file)
     }
 
-    fn require_vault(&self) -> Result<(), String> {
+    fn unlocked_envelope(&self) -> Result<(Envelope, UnlockedKey), String> {
         if !self.vault_exists()? {
             return Err(SETUP_REQUIRED.into());
         }
         self.secure_existing_file()?;
-        let key = self
-            .key
-            .lock()
-            .map_err(|_| "vault state is unavailable".to_string())?;
-        if key.is_none() {
+        let mut current = self.key.lock().map_err(|_| "vault state is unavailable".to_string())?;
+        let key = current.as_ref().ok_or_else(|| LOCKED.to_string())?;
+        let envelope = self.read_envelope()?;
+        // A reset in another process creates a new salt, even for the same master password.
+        if decode_array::<SALT_LEN>(&envelope.salt, "salt")? != key.salt {
+            *current = None;
             return Err(LOCKED.into());
         }
-        Ok(())
+        Ok((envelope, key.clone()))
     }
 
     fn vault_exists(&self) -> Result<bool, String> {
@@ -221,17 +221,7 @@ impl Vault {
         set_owner_only(&file)
     }
 
-    fn key_copy(&self) -> Result<Zeroizing<[u8; KEY_LEN]>, String> {
-        let key = self
-            .key
-            .lock()
-            .map_err(|_| "vault state is unavailable".to_string())?;
-        key.as_ref()
-            .map(|key| Zeroizing::new(**key))
-            .ok_or_else(|| LOCKED.into())
-    }
-
-    fn replace_key(&self, key: Zeroizing<[u8; KEY_LEN]>) -> Result<(), String> {
+    fn replace_key(&self, key: UnlockedKey) -> Result<(), String> {
         let mut current = self
             .key
             .lock()
@@ -474,6 +464,23 @@ mod tests {
 
         vault.unlock("a different master password".into(), true).unwrap();
         assert_eq!(vault.get("primary").unwrap(), None);
+    }
+
+    #[test]
+    fn reset_elsewhere_requires_unlock_before_read_write_or_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Vault::new(dir.path());
+        let other = Vault::new(dir.path());
+        first.unlock(MASTER.into(), true).unwrap();
+        other.reset().unwrap();
+        other.unlock("new master password".into(), true).unwrap();
+        other.set("db", "saved").unwrap();
+
+        assert_eq!(first.get("db").unwrap_err(), LOCKED);
+        assert_eq!(first.set("db", "overwrite").unwrap_err(), LOCKED);
+        assert_eq!(first.remove("db").unwrap_err(), LOCKED);
+        first.unlock("new master password".into(), false).unwrap();
+        assert_eq!(first.get("db").unwrap().as_deref(), Some("saved"));
     }
 
     #[test]

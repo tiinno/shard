@@ -1,7 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
 import { check, Update } from "@tauri-apps/plugin-updater";
 import { useEffect, useRef, useState } from "react";
 import { Modal } from "./Modal";
+import { installUpdate } from "./updateDownload";
 
 type Phase = { state: "ask" } | { state: "downloading"; done: number; total?: number } | { state: "installing" } | { state: "error"; message: string };
 
@@ -25,25 +25,23 @@ export function UpdateButton({ uncommitted }: { uncommitted: number }) {
 
 function UpdateDialog({ update, uncommitted, onClose }: { update: Update; uncommitted: number; onClose: () => void }) {
   const [phase, setPhase] = useState<Phase>({ state: "ask" });
-  const closed = useRef(false);
+  const download = useRef<AbortController | null>(null);
   const close = () => {
-    closed.current = true;
+    download.current?.abort();
     onClose();
   };
 
   const install = async () => {
+    const controller = new AbortController();
+    download.current = controller;
     setPhase({ state: "downloading", done: 0 });
     try {
-      let done = 0;
-      let total: number | undefined;
-      await update.download((e) => {
-        if (e.event === "Started") total = e.data.contentLength;
-        if (e.event === "Progress") setPhase({ state: "downloading", done: (done += e.data.chunkLength), total });
-      });
-      if (closed.current) return;
-      setPhase({ state: "installing" });
-      await update.install(); // on Windows this quits the app, and the installer starts the new one
-      await invoke("restart");
+      await installUpdate(
+        update.rid,
+        controller.signal,
+        (done, total) => setPhase({ state: "downloading", done, total }),
+        () => setPhase({ state: "installing" }),
+      );
     } catch (e) {
       setPhase({ state: "error", message: String(e) });
     }
