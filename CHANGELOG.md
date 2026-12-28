@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.10
+
+### Fixes
+
+- Shard now moves saved connections, the password vault and query history even when the new
+  folder already exists and is empty. Folders that contain data are left alone.
+- If you reset and recreate the vault in another copy of Shard, the next password operation
+  asks you to unlock it again.
+- Cancelling an update stops the download and frees the downloaded data. You can retry right away.
+
 ## 0.1.9
 
 ### New
