@@ -41,7 +41,7 @@ scroll to "Shard was blocked", click **Open Anyway** and confirm. If macOS inste
 xattr -dr com.apple.quarantine /Applications/Shard.app
 ```
 
-Each new version is a new unsigned build, so macOS asks you to approve it again.
+macOS asks again when you download a newer `.dmg` yourself, but not after an update from inside Shard.
 
 **Windows:** SmartScreen shows "Windows protected your PC". Click **More info**, then
 **Run anyway**, and the installer starts.
@@ -61,8 +61,9 @@ Each new version is a new unsigned build, so macOS asks you to approve it again.
 
 ## Your data
 
-Shard connects only to the databases you add. It has no telemetry and does not check for
-updates; watch this repo's releases to hear about new versions ([changelog](CHANGELOG.md)). Connection settings are in
+Shard connects to the databases you add, and to GitHub: once at each start it reads the latest
+version number from this repo's releases, and it downloads an update when you click **Update**. It
+sends nothing about you or your databases, and it has no telemetry. Connection settings are in
 `connections.json` in the app's config folder. Saved database passwords are in the encrypted
 `vault.json` file in the same folder. Query history (SQL text, not results) is in the app's local
 storage.

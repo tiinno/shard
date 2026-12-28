@@ -377,10 +377,17 @@ async fn cancel_job(app: State<'_, App>, job: u64) -> Result<()> {
     Ok(())
 }
 
+/// Start the version an update just put in place.
+#[tauri::command]
+fn restart(app: tauri::AppHandle) {
+    app.restart()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
             let store = Store::new(&dir);
@@ -422,6 +429,7 @@ pub fn run() {
             backup,
             restore,
             cancel_job,
+            restart,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

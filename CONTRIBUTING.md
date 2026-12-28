@@ -87,5 +87,10 @@ Run `pnpm release` to build `Shard.app` with an ad-hoc signature. No signing cer
    the whole page.
 2. Push a tag: `git tag v1.2.3 && git push origin v1.2.3`. The tag must match
    `tauri.conf.json`.
-3. `.github/workflows/build.yml` builds all three systems and attaches the installers to a
-   draft release. Check it and publish it from the Releases page.
+3. `.github/workflows/build.yml` builds all three systems, signs the in-app updates, and attaches
+   the installers, the macOS update archive and `latest.json` to a draft release. Check it and
+   publish it from the Releases page. Installed apps see the update once it is published.
+
+The updates are signed with the repo secrets `TAURI_SIGNING_PRIVATE_KEY` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; the matching public key is in `tauri.conf.json`. Keep a backup
+of the key and its password. Without them, installed copies can never accept another update.

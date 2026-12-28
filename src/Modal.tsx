@@ -22,7 +22,7 @@ export function Modal({ title, onClose, children, wide }: { title: ReactNode; on
         const els = focusables();
         const first = els[0];
         const last = els[els.length - 1];
-        if (e.shiftKey && document.activeElement === first) (e.preventDefault(), last?.focus());
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === node)) (e.preventDefault(), last?.focus());
         else if (!e.shiftKey && document.activeElement === last) (e.preventDefault(), first?.focus());
       }
     };
@@ -34,9 +34,10 @@ export function Modal({ title, onClose, children, wide }: { title: ReactNode; on
     };
   }, []);
 
+  // tabIndex keeps focus in the box when a click lands on text or, in WebKit, on a button; else Escape stops working.
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={wide ? "modal wide" : "modal"} role="dialog" aria-modal="true" aria-labelledby="modal-title" ref={box}>
+      <div className={wide ? "modal wide" : "modal"} role="dialog" aria-modal="true" aria-labelledby="modal-title" tabIndex={-1} ref={box}>
         <h2 id="modal-title">{title}</h2>
         {children}
       </div>

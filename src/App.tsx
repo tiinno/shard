@@ -8,6 +8,7 @@ import { ENV_LABEL, EnvTag } from "./env";
 import { ConnectionDialog, ConnectionTree } from "./Sidebar";
 import { SqlTab } from "./SqlTab";
 import { TableTab } from "./TableTab";
+import { UpdateButton } from "./Update";
 
 type Tab =
   | { key: string; title: string; kind: "sql"; connId: string }
@@ -130,6 +131,8 @@ export default function App() {
           {tool("Edit", "M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4", setEditing, "Edit connection")}
           {tool("Disconnect", "M18 6L6 18M8 6h-2a2 2 0 0 0-2 2v2M16 18h2a2 2 0 0 0 2-2v-2", disconnect, "Disconnect")}
         </div>
+        <span className="spacer" />
+        <UpdateButton uncommitted={tabs.reduce((sum, t) => sum + (uncommitted[t.key] ?? 0), 0)} />
       </header>
       <div className="workspace">
       <nav className="explorer" aria-label="Database explorer">

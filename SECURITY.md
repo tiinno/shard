@@ -22,6 +22,8 @@ Useful to know:
 - Backup files are plain SQL and are not encrypted.
 - Restoring a `.sql` file runs the SQL in it, with your database user's rights. Restore only
   files you trust.
+- In-app updates are signed with a key that only this repo's release workflow uses. Shard refuses an
+  update whose signature or version does not match.
 - The installers are not signed by Apple or Microsoft yet. Download them only from this repo's
   Releases page. From 0.1.8 on, you can check with the [GitHub CLI](https://cli.github.com) that a
   file was built by this repo: `gh attestation verify <file> --repo tiinno/shard`.

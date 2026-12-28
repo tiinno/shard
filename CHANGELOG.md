@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- Shard now looks for a new version when it starts. If there is one, an **Update** button
+  appears in the top bar: it shows what changed, then installs the update and restarts.
+  Nothing is downloaded or installed until you click it.
+
+### Fixes
+
+- Escape closes a dialog again after you click something in it.
+
 ## 0.1.7
 
 ### Security

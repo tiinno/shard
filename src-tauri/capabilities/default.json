@@ -7,6 +7,9 @@
   ],
   "permissions": [
     "core:default",
-    "dialog:allow-message"
+    "dialog:allow-message",
+    "updater:allow-check",
+    "updater:allow-download",
+    "updater:allow-install"
   ]
 }

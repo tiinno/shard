@@ -31,6 +31,8 @@ tempfile = "3"
 url = "2"
 percent-encoding = "2"
 tauri-plugin-dialog = "2"
+# native-tls, as sqlx already uses it; the defaults would add rustls.
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["native-tls", "system-proxy"] }
 zeroize = "1"
 
 [profile.release]

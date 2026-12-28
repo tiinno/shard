@@ -50,6 +50,8 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
 .conn-tools { display: flex; gap: 2px; }
 .conn-tools .tool { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: none; background: none; color: var(--text-2); }
 .conn-tools .tool:hover:not(:disabled) { background: var(--raised); color: var(--text); }
+.topbar .update { height: 28px; flex: none; border-color: var(--accent); background: var(--accent-bg); }
+.release-notes { font: inherit; line-height: 1.5; max-height: 240px; overflow: auto; }
 .node.selected { box-shadow: inset 2px 0 var(--accent); background: var(--raised); }
 .workspace { flex: 1; display: flex; min-height: 0; }
 .explorer { width: 260px; min-width: 200px; flex: none; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); overflow: hidden; resize: horizontal; }
@@ -114,7 +116,7 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .history-meta > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .modal-backdrop { position: fixed; inset: 0; background: rgba(8,9,12,.6); display: flex; align-items: center; justify-content: center; z-index: 100; }
-.modal { background: #1f2229; border: 1px solid var(--line-2); border-radius: 12px; padding: 20px; width: 540px; max-width: 92vw; max-height: 90vh; overflow: auto; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 24px 60px rgba(0,0,0,.55); }
+.modal { background: #1f2229; border: 1px solid var(--line-2); border-radius: 12px; padding: 20px; width: 540px; max-width: 92vw; max-height: 90vh; overflow: auto; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 24px 60px rgba(0,0,0,.55); outline: none; }
 .modal h2 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 10px; justify-content: space-between; }
 .modal-conn { font-size: 12px; font-weight: 500; display: flex; align-items: center; color: var(--text-2); }
 .modal label { display: flex; flex-direction: column; gap: 5px; color: var(--text-2); }
