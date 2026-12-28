@@ -38,7 +38,7 @@
   "plugins": {
     "updater": {
       "endpoints": ["https://github.com/tiinno/shard/releases/latest/download/latest.json"],
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZDNjM2NTUyNDNDODhDQjUKUldTMWpNaERVbVZqYk5LblFibkNhTmNlTGpZL2FJTWVKdE43dHJsWWhVK0lYaFMwcHJuK2JSTDgK",
       "requireSignedVersion": true
     }
   }
