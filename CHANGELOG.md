@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- The version number is shown in the top bar, next to the name.
+
+### Changes
+
+- Shard's internal ID is now `io.github.tiinno.shard` instead of `dev.dbcraft.app`. The first
+  start moves your connections, password vault and query history to the new folder. If you go
+  back to 0.1.8 or older afterwards, it won't find them.
+
 ## 0.1.8
 
 ### New

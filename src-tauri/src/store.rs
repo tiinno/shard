@@ -58,6 +58,23 @@ pub struct Store {
     pub(crate) vault: Arc<crate::vault::Vault>,
 }
 
+/// The app id up to 0.1.8, which named the folders holding connections, vault and history.
+const OLD_ID: &str = "dev.dbcraft.app";
+
+/// `dir`, after moving the old id's folder next to it there. An existing `dir` is never touched.
+/// If the move fails, the old folder: an empty list would invite people to start a second vault.
+pub fn adopt_old(dir: PathBuf) -> PathBuf {
+    let old = dir.with_file_name(OLD_ID);
+    // On Windows the version just replaced can hold its files for a moment.
+    for _ in 0..10 {
+        if dir.exists() || !old.exists() || std::fs::rename(&old, &dir).is_ok() {
+            return dir;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    old
+}
+
 impl Store {
     pub fn new(dir: &Path) -> Self {
         Self {
@@ -435,6 +452,42 @@ mod tests {
         assert!(
             matches!(target, Target::Postgres { ref url } if url == "postgres://bob@db/app?sslmode=disable")
         );
+    }
+
+    #[test]
+    fn the_old_ids_folder_moves_once_and_still_unlocks() {
+        let base = tempfile::tempdir().unwrap();
+        let new = base.path().join("new.id");
+        assert_eq!(adopt_old(new.clone()), new, "fresh install");
+        assert!(!new.exists());
+
+        let old = Store::new(&base.path().join(OLD_ID));
+        unlock(&old, true);
+        let target = Target::Postgres { url: "postgres://bob:one@db/app".into() };
+        let id = old.add("a".into(), None, target.clone(), None).unwrap().id;
+
+        let moved = Store::new(&adopt_old(new.clone()));
+        unlock(&moved, false);
+        assert_eq!(moved.password(&id).unwrap().as_deref(), Some("one"));
+        assert!(!base.path().join(OLD_ID).exists());
+
+        // An older version run afterwards makes its own folder again; it must not replace this one.
+        Store::new(&base.path().join(OLD_ID)).add("b".into(), None, Target::Sqlite { path: "/x".into() }, None).unwrap();
+        assert_eq!(Store::new(&adopt_old(new)).list().unwrap()[0].id, id);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_move_keeps_using_the_old_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        let old = base.path().join(OLD_ID);
+        std::fs::create_dir(&old).unwrap();
+        let mode = |m| std::fs::set_permissions(base.path(), std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        let dir = adopt_old(base.path().join("new.id"));
+        mode(0o700);
+        assert_eq!(dir, old);
     }
 
     #[test]

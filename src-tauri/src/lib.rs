@@ -389,8 +389,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            let dir = app.path().app_config_dir()?;
-            let store = Store::new(&dir);
+            // Before the window opens: that creates the folder the query history lives in.
+            let store = Store::new(&store::adopt_old(app.path().app_config_dir()?));
+            #[cfg(target_os = "macos")]
+            let history = app.path().home_dir()?.join("Library/WebKit").join(&app.config().identifier);
+            #[cfg(not(target_os = "macos"))]
+            let history = app.path().app_local_data_dir()?;
+            store::adopt_old(history);
             app.manage(App {
                 store,
                 drivers: Default::default(),
@@ -399,6 +404,7 @@ pub fn run() {
                 sessions: Default::default(),
                 jobs: Default::default(),
             });
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?.build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

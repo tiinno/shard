@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
 import { KEYS, PASSWORD_VAULT } from "./keys";
@@ -25,6 +26,7 @@ export default function App() {
   const [backingUp, setBackingUp] = useState<ConnConfig>();
   const [restoring, setRestoring] = useState<ConnConfig>();
   const [error, setError] = useState("");
+  const [version, setVersion] = useState("");
   const [filter, setFilter] = useState("");
   const [treeKey, setTreeKey] = useState(0);
   // A connection picked in the explorer; the top-bar toolbar acts on it, else on the active tab's.
@@ -33,6 +35,7 @@ export default function App() {
 
   useEffect(() => {
     api.listConnections().then(setConns, (e) => setError(String(e)));
+    getVersion().then((v) => setVersion(`v${v}`));
   }, []);
 
   const connOf = (id: string) => conns.find((c) => c.id === id);
@@ -114,6 +117,7 @@ export default function App() {
     <div className={`app env-frame-${activeConn?.env ?? "none"}`}>
       <header className="topbar">
         <span className="brand">Shard</span>
+        <span className="muted">{version}</span>
         <span className="sep" />
         {current ? (
           <span className="conn-chip" title={where(current)}>

@@ -5,8 +5,8 @@ we can agree on the approach. By contributing you agree that your work is releas
 GPL-3.0, like the rest of Shard.
 
 Shard is Tauri 2 with a Rust (`sqlx`) backend, and React, CodeMirror and Glide Data Grid in
-front. It used to be called db-craft. The crate and bundle ID `dev.dbcraft.app` keep the old name, so
-saved connections and history carry over.
+front. It used to be called db-craft, and the crate still is. Up to 0.1.8 the app ID was
+`dev.dbcraft.app`; the first start of a newer version moves that ID's folders to the current one.
 
 ## Run from source
 
