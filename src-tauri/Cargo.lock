@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "db-craft"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "argon2",
  "async-trait",
