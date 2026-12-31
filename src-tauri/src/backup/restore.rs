@@ -14,11 +14,7 @@ use sqlx::{AssertSqlSafe, ConnectOptions, Connection};
 
 use super::split::{Splitter, Stmt, is_transaction_control};
 use super::{Content, Header, Job, Summary, quote_ident};
-use crate::driver::Result;
-
-fn err(e: sqlx::Error) -> String {
-    e.to_string()
-}
+use crate::driver::{Result, err};
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -232,7 +228,7 @@ async fn run_pg_on(c: &mut PgConnection, file: &Path, drop_schemas: Vec<String>,
         let q = quote_ident(s);
         exec(c, &format!("DROP SCHEMA IF EXISTS {q} CASCADE")).await.map_err(|e| match e.as_database_error().and_then(|d| d.code()) {
             Some(code) if code == "55P03" => format!("schema {s} is in use by another session (it holds a lock); close it and try again"),
-            _ => e.to_string(),
+            _ => err(e),
         })?;
         exec(c, &format!("CREATE SCHEMA {q}")).await.map_err(err)?;
         for p in props {
@@ -260,7 +256,7 @@ async fn run_pg_on(c: &mut PgConnection, file: &Path, drop_schemas: Vec<String>,
             continue;
         }
         if !stmt.copy {
-            exec(c, &stmt.sql).await.map_err(|e| failed(&stmt, e))?;
+            exec(c, &stmt.sql).await.map_err(|e| failed(&stmt, err(e)))?;
             continue;
         }
         copy_in(c, &stmt, &mut split, size, job).await?;
@@ -273,7 +269,7 @@ async fn run_pg_on(c: &mut PgConnection, file: &Path, drop_schemas: Vec<String>,
 
 /// Feed one COPY block's rows to the server in 1 MiB pieces.
 async fn copy_in(c: &mut PgConnection, stmt: &Stmt, split: &mut Splitter<BufReader<std::fs::File>>, size: u64, job: &Job) -> Result<()> {
-    let mut copy = c.copy_in_raw(&stmt.sql).await.map_err(|e| failed(stmt, e))?;
+    let mut copy = c.copy_in_raw(&stmt.sql).await.map_err(|e| failed(stmt, err(e)))?;
     let mut buf = Vec::with_capacity(1 << 20);
     loop {
         let line = match split.copy_line().and_then(|l| job.check().map(|_| l)) {
@@ -289,10 +285,10 @@ async fn copy_in(c: &mut PgConnection, stmt: &Stmt, split: &mut Splitter<BufRead
         }
         if (last && !buf.is_empty()) || buf.len() >= 1 << 20 {
             job.progress(split.bytes, size, format!("line {}", stmt.line));
-            copy.send(std::mem::take(&mut buf)).await.map_err(|e| failed(stmt, e))?;
+            copy.send(std::mem::take(&mut buf)).await.map_err(|e| failed(stmt, err(e)))?;
         }
         if last {
-            copy.finish().await.map_err(|e| failed(stmt, e))?;
+            copy.finish().await.map_err(|e| failed(stmt, err(e)))?;
             return Ok(());
         }
     }
@@ -388,7 +384,7 @@ async fn run_mysql_on(c: &mut MySqlConnection, file: &Path, retarget: bool, job:
         if let Some(old) = old.as_deref().filter(|_| upper.contains(" VIEW ")) {
             sql = sql.replace(old, "");
         }
-        sqlx::Executor::execute(&mut *c, AssertSqlSafe(sql)).await.map_err(|e| failed(&stmt, e))?;
+        sqlx::Executor::execute(&mut *c, AssertSqlSafe(sql)).await.map_err(|e| failed(&stmt, err(e)))?;
     }
     job.progress(size, size, "done");
     Ok(skipped.into_summary(split.meta_skipped))
@@ -446,10 +442,10 @@ async fn run_sqlite_on(c: &mut SqliteConnection, file: &Path, job: &Job) -> Resu
         if stmt.copy {
             return Err(failed(&stmt, "COPY is Postgres-only; this file is not a SQLite backup"));
         }
-        sqlx::Executor::execute(&mut *c, AssertSqlSafe(stmt.sql.as_str())).await.map_err(|e| failed(&stmt, e))?;
+        sqlx::Executor::execute(&mut *c, AssertSqlSafe(stmt.sql.as_str())).await.map_err(|e| failed(&stmt, err(e)))?;
     }
     job.check()?;
-    sqlx::query("COMMIT").execute(&mut *c).await.map_err(|e| format!("COMMIT: {e}"))?;
+    sqlx::query("COMMIT").execute(&mut *c).await.map_err(|e| format!("COMMIT: {}", err(e)))?;
     job.progress(size, size, "done");
     Ok(skipped.into_summary(split.meta_skipped))
 }

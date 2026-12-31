@@ -5,7 +5,7 @@ use sqlx::ConnectOptions;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 
 use super::native::{self, ServerCancel};
-use super::{ColumnInfo, Cursor, Driver, Result, Session};
+use super::{ColumnInfo, Cursor, Driver, Result, Session, err};
 
 pub struct Sqlite {
     pool: SqlitePool,
@@ -22,17 +22,13 @@ impl Sqlite {
             .max_lifetime(None)
             .connect_with(opts.clone())
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(err)?;
         Ok(Self { pool, opts })
     }
 
     pub async fn open_file(path: &str) -> Result<Self> {
         Self::connect(SqliteConnectOptions::new().filename(path).create_if_missing(false), 4).await
     }
-}
-
-fn err(e: sqlx::Error) -> String {
-    e.to_string()
 }
 
 #[async_trait]

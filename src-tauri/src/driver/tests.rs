@@ -593,3 +593,18 @@ async fn mysql_session_survives_errors_and_cancels() {
     assert_eq!(count(&db, "SELECT count(*) FROM dbcraft_tx").await, "2", "closing a session discards its work");
     run_all(&db, "DROP TABLE dbcraft_tx").await.unwrap();
 }
+
+/// sqlx ends a Postgres error with a line number of PostgreSQL's own source code.
+#[tokio::test]
+async fn postgres_errors_have_no_misleading_line_number() {
+    let Ok(url) = std::env::var("DBCRAFT_PG_URL") else { return };
+    let db = postgres::Postgres::connect(url.parse().unwrap()).await.unwrap();
+    let want = r#"error returned from database: column "nope" does not exist"#;
+    assert_eq!(run_all(&db, "SELECT nope").await.unwrap_err(), want);
+    assert_eq!(session_rows(db.session().await.unwrap().as_ref(), "SELECT nope").await.unwrap_err(), want);
+
+    let mut bad: url::Url = url.parse().unwrap();
+    bad.set_path("/dbcraft_no_such_db");
+    let e = postgres::Postgres::connect(bad.as_str().parse().unwrap()).await.err().unwrap();
+    assert_eq!(e, r#"error returned from database: database "dbcraft_no_such_db" does not exist"#);
+}

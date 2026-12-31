@@ -7,7 +7,7 @@ use sqlx::Connection;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions};
 
 use super::native::{self, ServerCancel};
-use super::{ColumnInfo, Cursor, Driver, Result, Session};
+use super::{ColumnInfo, Cursor, Driver, Result, Session, err};
 
 pub struct Postgres {
     pool: PgPool,
@@ -23,13 +23,9 @@ impl Postgres {
             .acquire_timeout(Duration::from_secs(10))
             .connect_with(opts.clone())
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(err)?;
         Ok(Self { pool, spare: native::Spare::new(opts.clone()), opts })
     }
-}
-
-fn err(e: sqlx::Error) -> String {
-    e.to_string()
 }
 
 #[async_trait]

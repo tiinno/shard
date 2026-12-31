@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::mysql::MySqlConnectOptions;
 use sqlx::postgres::PgConnectOptions;
 
-use crate::driver::{Driver, Result, mysql::MySql, postgres::Postgres, sqlite::Sqlite};
+use crate::driver::{Driver, Result, err, mysql::MySql, postgres::Postgres, sqlite::Sqlite};
 
 const REENTER_PASSWORD: &str = "edit connection and re-enter password";
 const NO_PASSWORD: &str =
@@ -337,9 +337,7 @@ pub fn split_password(
 }
 
 pub fn pg_options(url: &str, password: Option<String>) -> Result<PgConnectOptions> {
-    let mut options: PgConnectOptions = url
-        .parse()
-        .map_err(|error: sqlx::Error| error.to_string())?;
+    let mut options: PgConnectOptions = url.parse().map_err(err)?;
     if let Some(password) = password {
         options = options.password(&password);
     }
@@ -347,9 +345,7 @@ pub fn pg_options(url: &str, password: Option<String>) -> Result<PgConnectOption
 }
 
 pub fn mysql_options(url: &str, password: Option<String>) -> Result<MySqlConnectOptions> {
-    let mut options: MySqlConnectOptions = url
-        .parse()
-        .map_err(|error: sqlx::Error| error.to_string())?;
+    let mut options: MySqlConnectOptions = url.parse().map_err(err)?;
     if let Some(password) = password {
         options = options.password(&password);
     }

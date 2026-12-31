@@ -16,6 +16,15 @@ pub mod sqlite;
 
 pub type Result<T> = std::result::Result<T, String>;
 
+/// The text shown for a database error. sqlx ends a Postgres error with "at line N", a line of
+/// PostgreSQL's own source code that reads like a line of the user's SQL, so leave it out.
+pub fn err(e: sqlx::Error) -> String {
+    match e.as_database_error().and_then(|d| d.try_downcast_ref::<sqlx::postgres::PgDatabaseError>()) {
+        Some(pg) => format!("error returned from database: {}", pg.message()),
+        None => e.to_string(),
+    }
+}
+
 /// One result row; every value is rendered as text (`None` = SQL NULL).
 pub type Row = Vec<Option<String>>;
 

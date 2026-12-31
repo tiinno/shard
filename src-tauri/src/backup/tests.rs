@@ -166,7 +166,7 @@ async fn postgres_round_trip() {
     let bad = temp("pgbad.sql");
     std::fs::write(&bad, "CREATE TABLE a (x int);\nCOPY a (x) FROM stdin;\n1\nnot a number\n\\.\n").unwrap();
     let e = restore::postgres(&src, &bad, &Mode::New { name: "dbcraft_bk_bad".into() }, &job()).await.unwrap_err();
-    assert!(e.starts_with("line 2:"), "{e}");
+    assert!(e.starts_with("line 2:") && !e.contains(" at line "), "{e}");
     let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'dbcraft_bk_bad')").fetch_one(&mut admin).await.unwrap();
     assert!(!exists);
 

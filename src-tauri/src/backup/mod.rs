@@ -13,8 +13,8 @@ use sqlx::postgres::{PgConnectOptions, PgConnection};
 
 use serde::{Deserialize, Serialize};
 
-use crate::driver::Result;
 use crate::driver::native::ServerCancel;
+use crate::driver::{Result, err};
 
 pub mod mysql;
 pub mod pg;
@@ -130,14 +130,14 @@ pub struct Summary {
 /// A connection of the job's own, with server-side timeouts off (managed Postgres often
 /// sets them per role, and they would kill a long COPY), registered for cancel.
 pub async fn pg_connect(opts: &PgConnectOptions, job: &Job) -> Result<PgConnection> {
-    let mut c = PgConnection::connect_with(opts).await.map_err(|e| e.to_string())?;
+    let mut c = PgConnection::connect_with(opts).await.map_err(err)?;
     let pid: i32 = sqlx::query_scalar(
         "SELECT pg_backend_pid() FROM (SELECT set_config('statement_timeout', '0', false),
                 set_config('idle_in_transaction_session_timeout', '0', false), set_config('lock_timeout', '0', false)) s",
     )
     .fetch_one(&mut c)
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(err)?;
     *job.server.lock().unwrap() = Some(ServerCancel::Postgres(opts.clone(), pid));
     Ok(c)
 }
@@ -146,9 +146,9 @@ pub async fn pg_connect(opts: &PgConnectOptions, job: &Job) -> Result<PgConnecti
 /// settings except those a dump depends on: UTC timestamps and utf8mb4.
 pub async fn mysql_connect(opts: &MySqlConnectOptions, job: &Job) -> Result<MySqlConnection> {
     let opts = crate::driver::mysql::options(opts.clone());
-    let mut c = MySqlConnection::connect_with(&opts).await.map_err(|e| e.to_string())?;
-    sqlx::Executor::execute(&mut c, "SET time_zone = '+00:00'").await.map_err(|e| e.to_string())?;
-    let id: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()").fetch_one(&mut c).await.map_err(|e| e.to_string())?;
+    let mut c = MySqlConnection::connect_with(&opts).await.map_err(err)?;
+    sqlx::Executor::execute(&mut c, "SET time_zone = '+00:00'").await.map_err(err)?;
+    let id: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()").fetch_one(&mut c).await.map_err(err)?;
     *job.server.lock().unwrap() = Some(ServerCancel::MySql(opts, id));
     Ok(c)
 }

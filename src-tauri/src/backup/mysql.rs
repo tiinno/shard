@@ -8,11 +8,7 @@ use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
 use sqlx::{AssertSqlSafe, Executor, Row};
 
 use super::{Content, Header, Job, Output, Selection, Summary, topo};
-use crate::driver::Result;
-
-fn err(e: sqlx::Error) -> String {
-    e.to_string()
-}
+use crate::driver::{Result, err};
 
 pub fn quote_ident(s: &str) -> String {
     format!("`{}`", s.replace('`', "``"))

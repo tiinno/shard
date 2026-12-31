@@ -8,11 +8,7 @@ use sqlx::{AssertSqlSafe, Row};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 
 use super::{Content, Header, Job, Output, Selection, Summary, quote_ident, topo};
-use crate::driver::Result;
-
-fn err(e: sqlx::Error) -> String {
-    e.to_string()
-}
+use crate::driver::{Result, err};
 
 /// Not part of any extension (extension objects come back with CREATE EXTENSION).
 const NOT_EXT: &str =

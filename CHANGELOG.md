@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- PostgreSQL errors no longer end with a line number that has nothing to do with your SQL, such as
+  "at line 3723".
+
 ## 0.1.11
 
 ### New

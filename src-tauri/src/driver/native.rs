@@ -12,7 +12,7 @@ use sqlx::{AssertSqlSafe, Column as _, ColumnIndex, Database, Decode, Either, Ex
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
-use super::{Cancel, Column, Cursor, Page, Result, Row, Session};
+use super::{Cancel, Column, Cursor, Page, Result, Row, Session, err};
 use crate::backup::split::Splitter;
 
 /// Rows kept of each result set in a script, except the last one if it is read on demand.
@@ -47,7 +47,7 @@ impl ServerCancel {
     /// Ask the server to stop the statement; false if it says nothing was stopped.
     pub async fn send(&self) -> Result<bool> {
         use sqlx::{Connection, Executor};
-        let fail = |e: sqlx::Error| format!("cancel failed: {e}");
+        let fail = |e: sqlx::Error| format!("cancel failed: {}", err(e));
         match self {
             ServerCancel::Postgres(opts, pid) => {
                 let mut conn = sqlx::PgConnection::connect_with(opts).await.map_err(fail)?;
@@ -101,11 +101,11 @@ impl<C: sqlx::Connection + 'static> Spare<C> {
                 }
                 // It failed while we waited: trying again at once would only double the wait.
                 // An older failure may be stale (the server is back), so that one is retried.
-                Ok(Err(e)) if fresh => return Err(e.to_string()),
+                Ok(Err(e)) if fresh => return Err(err(e)),
                 _ => {}
             }
         }
-        Self::connect(self.opts.clone()).await.map_err(|e| e.to_string())
+        Self::connect(self.opts.clone()).await.map_err(err)
     }
 
     pub fn close(&self) {
@@ -219,7 +219,7 @@ where
         if savepoint {
             if let Err(e) = (&mut *conn).execute("SAVEPOINT dbcraft_stmt").await {
                 mark_broken();
-                let _ = tx.send(Msg::Err(e.to_string())).await;
+                let _ = tx.send(Msg::Err(err(e))).await;
                 return;
             }
         }
@@ -249,7 +249,7 @@ where
             while let Some(item) = stream.next().await {
                 match item {
                     Err(e) => {
-                        failed = Some(e.to_string());
+                        failed = Some(err(e));
                         break;
                     }
                     Ok(Either::Left(result)) => {
@@ -301,7 +301,7 @@ where
             };
             if let Err(e) = (&mut *conn).execute(undo).await {
                 mark_broken();
-                failed.get_or_insert(e.to_string());
+                failed.get_or_insert(err(e));
             }
         }
         if let Some(e) = failed {
@@ -376,7 +376,7 @@ where
         server: ServerCancel,
         savepoints: bool,
     ) -> Result<Self> {
-        conn.execute("BEGIN").await.map_err(|e| e.to_string())?;
+        conn.execute("BEGIN").await.map_err(err)?;
         Ok(Self { conn: Arc::new(tokio::sync::Mutex::new(conn)), rows_affected, server, savepoints, broken: Default::default() })
     }
 
@@ -391,9 +391,9 @@ where
                 return Err("the transaction was interrupted and cannot be committed; roll back".into());
             }
         }
-        c.execute(sql).await.map_err(|e| e.to_string())?;
+        c.execute(sql).await.map_err(err)?;
         self.broken.store(false, Ordering::SeqCst);
-        c.execute("BEGIN").await.map_err(|e| e.to_string())?;
+        c.execute("BEGIN").await.map_err(err)?;
         Ok(())
     }
 }

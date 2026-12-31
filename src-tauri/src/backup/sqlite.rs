@@ -6,11 +6,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Connection};
 
 use super::{Content, Header, Job, Output, Selection, Summary, quote_ident, topo};
-use crate::driver::Result;
-
-fn err(e: sqlx::Error) -> String {
-    e.to_string()
-}
+use crate::driver::{Result, err};
 
 pub async fn dump(path: &str, sel: &Selection, out: &mut Output, job: &Job) -> Result<Summary> {
     let mut c = SqliteConnectOptions::new().filename(path).read_only(true).connect().await.map_err(err)?;

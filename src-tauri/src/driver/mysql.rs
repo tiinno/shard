@@ -8,7 +8,7 @@ use sqlx::Connection;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlPool, MySqlPoolOptions};
 
 use super::native::{self, ServerCancel};
-use super::{ColumnInfo, Cursor, Driver, Result, Session};
+use super::{ColumnInfo, Cursor, Driver, Result, Session, err};
 
 pub struct MySql {
     pool: MySqlPool,
@@ -38,10 +38,6 @@ impl MySql {
         let mode: String = sqlx::query_scalar("SELECT CAST(@@sql_mode AS CHAR)").fetch_one(&pool).await.map_err(err)?;
         Ok(Self { pool, spare: native::Spare::new(opts.clone()), opts, backslash_escapes: !mode.contains("NO_BACKSLASH_ESCAPES") })
     }
-}
-
-fn err(e: sqlx::Error) -> String {
-    e.to_string()
 }
 
 async fn connection_id(conn: &mut MySqlConnection) -> Result<u64> {
