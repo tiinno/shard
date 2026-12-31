@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- Running a script shows the results of every statement, not just the first. Pick one with the
+  buttons above the grid.
+
+### Changes
+
+- A script now runs to its last statement without waiting for you to scroll. Results before the
+  last one keep their first 10,000 rows. On PostgreSQL the last one does too.
+
+### Fixes
+
+- PostgreSQL: a script that changed data and ended with a large result did not save its changes
+  until you had scrolled through that result, and Stop undid them. Now they are saved right away.
+- PostgreSQL: with auto-commit off, a script of several statements without a result, such as two
+  `INSERT`s, can be committed. Before, only a rollback was possible.
+
 ## 0.1.10
 
 ### Fixes

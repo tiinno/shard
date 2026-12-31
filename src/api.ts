@@ -4,7 +4,18 @@ import { vaultInvoke } from "./vault";
 export type Column = { name: string; type_name: string };
 export type ColumnInfo = { name: string; data_type: string; nullable: boolean; primary_key: boolean };
 export type Row = (string | null)[];
-export type Page = { columns: Column[]; rows: Row[]; done: boolean; rows_affected: number };
+export type Page = {
+  /** The result set these rows belong to, numbered by statement; null when no statement returned one yet. */
+  set: number | null;
+  columns: Column[];
+  rows: Row[];
+  /** Keep fetching: the script only goes on, and on PostgreSQL is only committed, while pages are fetched. */
+  more: boolean;
+  /** Rows of this result set were left out. */
+  truncated: boolean;
+  done: boolean;
+  rows_affected: number;
+};
 export type Target = { kind: "postgres" | "mysql"; url: string } | { kind: "sqlite"; path: string };
 /** The URL or file a connection points at. */
 export const where = (t: Target) => ("url" in t ? t.url : t.path);

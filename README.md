@@ -9,7 +9,7 @@ Linux. The download is about 4 MB, and it needs no Java.
 
 - Browse schemas, tables and columns, and page through table data.
 - Run SQL with completion for tables and columns. Results stream in as you scroll, and a
-  running query can be stopped.
+  running query can be stopped. A script shows the result of every statement.
 - Edit a cell in a table that has a primary key. You see the exact `UPDATE` before it runs.
 - Auto-commit, or a transaction you commit or roll back yourself.
 - Back up to a plain `.sql` file and restore from one, including `pg_dump` plain files and
@@ -90,7 +90,9 @@ those entries, edit the connection and re-enter its database password.
   several runs, turn on transaction mode.
 - Column completion follows `FROM`/`JOIN` names and aliases in the editor, without subquery
   scoping.
-- A multi-statement script shows only its first result set.
+- In a script, each result keeps its first 10,000 rows, except the last one, which loads more as
+  you scroll. PostgreSQL limits the last one too, because it saves a script's changes only once all
+  of it has run. Run a statement alone to see all of its rows.
 - SQLite cancel stops between rows, not inside one long-running step.
 - The encrypted `vault.json` file cannot exceed 16 MiB.
 - MySQL: a "schema" in the tree is a database. Backups are written like `mysqldump --hex-blob`

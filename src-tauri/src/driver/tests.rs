@@ -299,6 +299,190 @@ async fn postgres_session_survives_errors_and_cancels() {
     run_all(&db, "DROP TABLE dbcraft_tx").await.unwrap();
 }
 
+/// Every page of a script: (set, header, number of rows, first value, truncated), and how it ended.
+type Set = (usize, Vec<String>, usize, Option<String>, bool);
+async fn sets(c: &mut dyn Cursor) -> (Vec<Set>, Result<u64>) {
+    let mut out: std::collections::BTreeMap<usize, Set> = Default::default();
+    loop {
+        let page = match c.fetch(500).await {
+            Ok(p) => p,
+            Err(e) => return (out.into_values().collect(), Err(e)),
+        };
+        if let Some(n) = page.set {
+            let s = out.entry(n).or_insert((n, Vec::new(), 0, None, false));
+            s.1 = page.columns.into_iter().map(|c| c.name).collect();
+            s.2 += page.rows.len();
+            s.3 = s.3.take().or(page.rows.into_iter().next().and_then(|r| r[0].clone()));
+            s.4 |= page.truncated;
+        }
+        if page.done {
+            return (out.into_values().collect(), Ok(page.rows_affected));
+        }
+    }
+}
+
+fn set(n: usize, header: &[&str], rows: usize, first: Option<&str>) -> Set {
+    (n, header.iter().map(|h| h.to_string()).collect(), rows, first.map(Into::into), false)
+}
+
+/// The same script on every database; `s` runs it in a transaction. `to_end`: the last result is
+/// not left waiting either.
+async fn script_shows_every_result(db: &dyn Driver, s: Option<&dyn Session>, to_end: bool) {
+    run_all(db, "DROP TABLE IF EXISTS dbcraft_s").await.unwrap();
+    run_all(db, "CREATE TABLE dbcraft_s (n int)").await.unwrap();
+    let open = async |sql: &'static str| match s {
+        Some(s) => s.query(sql).await.unwrap(),
+        None => db.stream(sql).await.unwrap(),
+    };
+    let numbers = "WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM x WHERE n < 900)";
+
+    let mut c = open(
+        "SELECT 1 AS a, 'x;y' AS b; -- not a statement; really
+         INSERT INTO dbcraft_s VALUES (7), (8);
+         SELECT n AS gone FROM dbcraft_s WHERE n < 0;
+         UPDATE dbcraft_s SET n = n + 1 WHERE n = 8;
+         WITH w AS (SELECT n FROM dbcraft_s WHERE n < 0) SELECT n AS none FROM w;
+         SELECT n AS kept FROM dbcraft_s ORDER BY n;",
+    )
+    .await;
+    let (got, end) = sets(c.as_mut()).await;
+    assert_eq!(
+        got,
+        [
+            set(0, &["a", "b"], 1, Some("1")),
+            set(2, &["gone"], 0, None),
+            set(4, &["none"], 0, None),
+            set(5, &["kept"], 2, Some("7")),
+        ]
+    );
+    assert_eq!(end.unwrap(), 3, "rows read by a SELECT are not counted as affected");
+
+    // Results before a failing statement are not lost.
+    let mut c = open("SELECT 1 AS a; SELECT 2 AS b; SELECT * FROM no_such_table").await;
+    let (got, end) = sets(c.as_mut()).await;
+    assert_eq!(got, [set(0, &["a"], 1, Some("1")), set(1, &["b"], 1, Some("2"))]);
+    assert!(end.unwrap_err().contains("no_such_table"));
+
+    // The last result is read on demand, except on Postgres, which commits only at the end.
+    let sql: &'static str = format!("UPDATE dbcraft_s SET n = 0; {numbers} SELECT n FROM x").leak();
+    let mut c = open(sql).await;
+    let page = c.fetch(500).await.unwrap();
+    assert_eq!((page.set, page.rows.len(), page.more, page.done), (Some(1), 500, to_end, false));
+    assert_eq!(sets(c.as_mut()).await.0[0].2, 400);
+
+    // An earlier one is cut off, and the script carries on.
+    let sql: &'static str = format!("{numbers} SELECT a.n FROM x a, x b WHERE b.n <= 12; SELECT 'end' AS e").leak();
+    let mut c = open(sql).await;
+    assert!(c.fetch(500).await.unwrap().more);
+    let (got, end) = sets(c.as_mut()).await;
+    end.unwrap();
+    assert_eq!((got[0].2 + 500, got[0].4), (native::SCRIPT_ROWS, true));
+    assert_eq!(got[1], set(1, &["e"], 1, Some("end")));
+
+    if let Some(s) = s {
+        s.commit().await.unwrap();
+        assert_eq!(count(db, "SELECT count(*) FROM dbcraft_s WHERE n = 0").await, "2");
+    }
+    run_all(db, "DROP TABLE dbcraft_s").await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_script_shows_every_result() {
+    script_shows_every_result(&memory_db().await, None, false).await;
+    let path = std::env::temp_dir().join(format!("dbcraft-sets-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let db = Sqlite::connect(SqliteConnectOptions::new().filename(&path).create_if_missing(true), 2).await.unwrap();
+    script_shows_every_result(&db, None, false).await;
+    db.close().await;
+    let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test]
+async fn postgres_script_shows_every_result() {
+    let Ok(url) = std::env::var("DBCRAFT_PG_URL") else { return };
+    let db = postgres::Postgres::connect(url.parse().unwrap()).await.unwrap();
+    script_shows_every_result(&db, None, true).await;
+    let s = db.session().await.unwrap();
+    script_shows_every_result(&db, Some(s.as_ref()), true).await;
+
+    // The header of an empty result can be gone by the end: that costs neither the result nor the transaction.
+    let mut c = s.query("CREATE TEMP TABLE dbcraft_tmp (n int); SELECT * FROM dbcraft_tmp; DROP TABLE dbcraft_tmp").await.unwrap();
+    let (got, end) = sets(c.as_mut()).await;
+    end.unwrap();
+    assert_eq!(got, [set(1, &[], 0, None)]);
+    s.commit().await.unwrap();
+
+    // Stop works while a later statement runs. (Postgres holds back small results until the end.)
+    let mut c = db.stream("SELECT generate_series(1, 9000); SELECT pg_sleep(30)").await.unwrap();
+    let first = c.fetch(500).await.unwrap();
+    assert_eq!((first.rows.len(), first.more), (500, true));
+    c.canceller().cancel().await.unwrap();
+    let (_, end) = tokio::time::timeout(Duration::from_secs(5), sets(c.as_mut())).await.unwrap();
+    assert!(end.unwrap_err().contains("cancel"));
+}
+
+#[tokio::test]
+async fn mysql_script_shows_every_result() {
+    let Some(db) = mysql_db().await else { return };
+    script_shows_every_result(&db, None, false).await;
+    let s = db.session().await.unwrap();
+    script_shows_every_result(&db, Some(s.as_ref()), false).await;
+
+    // A procedure returns several results from one statement.
+    run_all(&db, "DROP PROCEDURE IF EXISTS dbcraft_p").await.unwrap();
+    run_all(&db, "CREATE PROCEDURE dbcraft_p() BEGIN SELECT 1 AS a; SELECT 2 AS b; END").await.unwrap();
+    let mut c = db.stream("CALL dbcraft_p(); SELECT 3 AS c").await.unwrap();
+    let (got, end) = sets(c.as_mut()).await;
+    end.unwrap();
+    let values: Vec<_> = got.iter().map(|s| (s.1[0].as_str(), s.3.as_deref())).collect();
+    assert_eq!(values, [("a", Some("1")), ("b", Some("2")), ("c", Some("3"))]);
+    run_all(&db, "DROP PROCEDURE dbcraft_p").await.unwrap();
+
+    // The body of a new procedure does not show up as results.
+    let sql = "CREATE PROCEDURE dbcraft_p() BEGIN SELECT 1; SELECT 2; END; DROP PROCEDURE dbcraft_p; SET @a = 1; SELECT 9 AS z";
+    let mut c = db.stream(sql).await.unwrap();
+    let (got, end) = sets(c.as_mut()).await;
+    end.unwrap();
+    assert_eq!(got.iter().map(|s| s.1[0].as_str()).collect::<Vec<_>>(), ["z"]);
+}
+
+/// Postgres commits a script only once all of it has run, so its writes must not wait for
+/// somebody to scroll through the last result.
+#[tokio::test]
+async fn postgres_script_is_committed_without_reading_its_last_result() {
+    let Ok(url) = std::env::var("DBCRAFT_PG_URL") else { return };
+    let db = postgres::Postgres::connect(url.parse().unwrap()).await.unwrap();
+    run_all(&db, "DROP TABLE IF EXISTS dbcraft_lazy; CREATE TABLE dbcraft_lazy (n int)").await.unwrap();
+    // What the SQL tab does: fetch until the last statement is reached, then leave the cursor.
+    let leave = async |mut c: Box<dyn Cursor>| while c.fetch(500).await.unwrap().more {};
+    let sql = "SELECT 1; INSERT INTO dbcraft_lazy VALUES (1); SELECT generate_series(1, 300000)";
+    leave(db.stream(sql).await.unwrap()).await;
+    assert_eq!(count(&db, "SELECT count(*) FROM dbcraft_lazy").await, "1");
+    let s = db.session().await.unwrap();
+    leave(s.query(sql).await.unwrap()).await;
+    s.commit().await.unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM dbcraft_lazy").await, "2");
+    run_all(&db, "DROP TABLE dbcraft_lazy").await.unwrap();
+
+    // Settings in front of a query change nothing that needs a commit: it still loads on demand.
+    let mut c = db.stream("SET search_path = public; SELECT generate_series(1, 300000)").await.unwrap();
+    let page = c.fetch(500).await.unwrap();
+    assert_eq!((page.rows.len(), page.more, page.done), (500, false, false));
+}
+
+/// Looking up the header of a result without rows must not abort the open transaction.
+#[tokio::test]
+async fn postgres_script_without_rows_can_be_committed() {
+    let Ok(url) = std::env::var("DBCRAFT_PG_URL") else { return };
+    let db = postgres::Postgres::connect(url.parse().unwrap()).await.unwrap();
+    run_all(&db, "DROP TABLE IF EXISTS dbcraft_head; CREATE TABLE dbcraft_head (n int)").await.unwrap();
+    let s = db.session().await.unwrap();
+    session_rows(s.as_ref(), "INSERT INTO dbcraft_head VALUES (1); INSERT INTO dbcraft_head VALUES (2)").await.unwrap();
+    s.commit().await.unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM dbcraft_head").await, "2");
+    run_all(&db, "DROP TABLE dbcraft_head").await.unwrap();
+}
+
 /// Runs only with DBCRAFT_MYSQL_URL set (MySQL or MariaDB), e.g. mysql://root:pw@127.0.0.1:3306/shop
 async fn mysql_db() -> Option<mysql::MySql> {
     let url = std::env::var("DBCRAFT_MYSQL_URL").ok()?;

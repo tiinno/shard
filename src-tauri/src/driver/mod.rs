@@ -33,13 +33,22 @@ pub struct ColumnInfo {
     pub primary_key: bool,
 }
 
+/// Rows of one result set; a script's result sets come in separate pages.
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Page {
+    /// Which result set this is, numbered by statement; `None` while no statement returned one.
+    /// A later page may repeat a number to fill in the header of an empty result.
+    pub set: Option<usize>,
     pub columns: Vec<Column>,
     pub rows: Vec<Row>,
+    /// Keep fetching: the script only goes on, and on Postgres is only committed, while pages
+    /// are fetched. Otherwise the rest are rows of the last result, to be read on demand.
+    pub more: bool,
+    /// This result set has rows that were left out (see `native::SCRIPT_ROWS`).
+    pub truncated: bool,
     /// No more rows will come from this cursor.
     pub done: bool,
-    /// Sum of rows affected by DML statements; only final once `done`.
+    /// Sum of rows affected by statements without a result set; only final once `done`.
     pub rows_affected: u64,
 }
 
@@ -112,7 +121,8 @@ pub trait Cancel: Send + Sync {
     async fn cancel(&self) -> Result<()>;
 }
 
-/// Run `sql` to completion and return everything (for small results: table pages, DML).
+/// Run one statement, or a script without results, to completion and return everything
+/// (for small results: table pages, DML).
 pub async fn run_all(driver: &dyn Driver, sql: &str) -> Result<Page> {
     // With no row limit, fetch only returns once the statement is done.
     driver.query(sql).await?.fetch(usize::MAX).await

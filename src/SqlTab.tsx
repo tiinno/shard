@@ -7,9 +7,10 @@ import { Compartment, Prec } from "@codemirror/state";
 import { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { MySQL, PostgreSQL, SQLDialect, SQLite, SQLNamespace, sql } from "@codemirror/lang-sql";
-import { api, Column, ColumnInfo, ConnConfig, Row } from "./api";
+import { api, ColumnInfo, ConnConfig } from "./api";
 import { CopyCsvButton, Grid, useCsvRef } from "./Grid";
 import { addHistory, ago, HistoryEntry, loadHistory } from "./history";
+import { addPage, ResultSet } from "./results";
 import { leavesTransactionOpen, statementAt, transactionControl } from "./sqlsplit";
 
 const DIALECT: Record<ConnConfig["kind"], SQLDialect> = { postgres: PostgreSQL, mysql: MySQL, sqlite: SQLite };
@@ -22,24 +23,30 @@ const PAGE = 500;
 /** Rows kept in memory per result before auto-loading stops; the user can raise it. */
 const ROW_LIMIT = 100_000;
 
+/** One array for every render without a result: the grid resets when its columns change. */
+const NONE: never[] = [];
+
 type Phase = "idle" | "starting" | "open";
 
 /** `onPending` reports statements run in the open transaction since the last commit or rollback. */
 export function SqlTab({ conn, active, onPending }: { conn: ConnConfig; active: boolean; onPending?: (n: number) => void }) {
   const editorHost = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>();
-  const rows = useRef<Row[]>([]);
+  const sets = useRef<ResultSet[]>([]);
+  /** The result the last page belonged to: once the script is at its last statement, the one that loads on scroll. */
+  const loading = useRef<ResultSet>();
   // Every run gets a generation; late replies from an older run are dropped (and their cursors closed).
   const gen = useRef(0);
   const queryId = useRef<number | null>(null);
   const fetching = useRef(false);
-  const run = useRef({ sql: "", started: 0, firstMs: 0, recorded: false });
+  const run = useRef({ sql: "", started: 0, firstMs: 0, totalMs: 0, recorded: false });
   const limit = useRef(ROW_LIMIT);
 
   const [phase, setPhase] = useState<Phase>("idle");
-  const [columns, setColumns] = useState<Column[]>([]);
+  const [picked, setPicked] = useState(0);
   const csvRef = useCsvRef();
   const [version, setVersion] = useState(0);
+  const current = sets.current.find((s) => s.set === picked) ?? sets.current[0];
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [capped, setCapped] = useState(false);
@@ -62,34 +69,50 @@ export function SqlTab({ conn, active, onPending }: { conn: ConnConfig; active: 
     setHistory(addHistory({ conn: conn.id, sql: run.current.sql, at: Date.now(), status: s, detail }));
   };
 
-  const describe = (done: boolean, affected: number, hasColumns: boolean) => {
-    const n = rows.current.length.toLocaleString();
-    const total = Math.round(performance.now() - run.current.started);
-    if (!hasColumns && !rows.current.length) return `${affected.toLocaleString()} row(s) affected · ${total} ms`;
-    if (!done && rows.current.length >= limit.current) return `${n} rows kept (limit) · more available`;
-    return `${n} row(s)${done ? "" : " · more available, scroll to load"} · first rows ${run.current.firstMs} ms`;
+  const keptRows = () => sets.current.reduce((n, s) => n + s.rows.length, 0);
+
+  const describe = (done: boolean, affected: number) => {
+    const loaded = loading.current?.rows.length ?? 0;
+    const n = loaded.toLocaleString();
+    // Without the time spent looking at the last result before loading more of it.
+    const total = (run.current.totalMs ||= Math.round(performance.now() - run.current.started));
+    if (!loading.current) return `${affected.toLocaleString()} row(s) affected · ${total} ms`;
+    if (!done && loaded >= limit.current) return `${n} rows kept (limit) · more available`;
+    const changed = affected ? ` · ${affected.toLocaleString()} row(s) affected` : "";
+    if (sets.current.length > 1)
+      return `${sets.current.length} results${done ? `${changed} · ${total} ms` : " · last one has more, scroll to load"}`;
+    return `${n} row(s)${done ? "" : " · more available, scroll to load"}${changed} · first rows ${run.current.firstMs} ms`;
   };
 
   const pull = useCallback(async () => {
     const g = gen.current;
     const id = queryId.current;
     if (id === null || fetching.current) return;
-    if (rows.current.length >= limit.current) return setCapped(true);
+    if ((loading.current?.rows.length ?? 0) >= limit.current) return setCapped(true);
     fetching.current = true;
     try {
-      const page = await api.fetchMore(id, PAGE);
-      if (g !== gen.current) return;
-      if (!run.current.firstMs) run.current.firstMs = Math.round(performance.now() - run.current.started);
-      if (page.columns.length) setColumns(page.columns);
-      rows.current.push(...page.rows);
-      setVersion((v) => v + 1);
-      if (page.done) {
-        queryId.current = null;
-        setPhase("idle");
+      // A script only goes on while it is read, so do not wait for scrolling before its last result.
+      for (;;) {
+        const page = await api.fetchMore(id, PAGE);
+        if (g !== gen.current) return;
+        if (!run.current.firstMs) run.current.firstMs = Math.round(performance.now() - run.current.started);
+        if (!sets.current.length && page.set !== null) setPicked(page.set);
+        loading.current = addPage(sets.current, page) ?? loading.current;
+        setVersion((v) => v + 1);
+        if (page.more) {
+          setStatus(`Running the script · ${sets.current.length} result(s) so far`);
+          continue;
+        }
+        if (page.done) {
+          queryId.current = null;
+          setPhase("idle");
+        }
+        setCapped(!page.done && (loading.current?.rows.length ?? 0) >= limit.current);
+        setStatus(describe(page.done, page.rows_affected));
+        const n = sets.current.length;
+        record("ok", n > 1 ? `${n} results` : n ? `${keptRows()}${page.done ? "" : "+"} rows` : `${page.rows_affected} affected`);
+        break;
       }
-      setCapped(!page.done && rows.current.length >= limit.current);
-      setStatus(describe(page.done, page.rows_affected, page.columns.length > 0));
-      record("ok", page.columns.length ? `${rows.current.length}${page.done ? "" : "+"} rows` : `${page.rows_affected} affected`);
     } catch (e) {
       if (g !== gen.current) return;
       queryId.current = null;
@@ -116,9 +139,9 @@ export function SqlTab({ conn, active, onPending }: { conn: ConnConfig; active: 
       queryId.current = null;
       fetching.current = false;
       limit.current = ROW_LIMIT;
-      rows.current = [];
-      run.current = { sql: text, started: performance.now(), firstMs: 0, recorded: false };
-      setColumns([]);
+      sets.current = [];
+      loading.current = undefined;
+      run.current = { sql: text, started: performance.now(), firstMs: 0, totalMs: 0, recorded: false };
       setVersion((v) => v + 1);
       setError("");
       setCapped(false);
@@ -194,7 +217,7 @@ export function SqlTab({ conn, active, onPending }: { conn: ConnConfig; active: 
     fetching.current = false;
     setPhase("idle");
     setCapped(false);
-    setStatus(`Stopped · ${rows.current.length.toLocaleString()} row(s) kept`);
+    setStatus(`Stopped · ${keptRows().toLocaleString()} row(s) kept`);
     record("stopped", `stopped after ${((performance.now() - run.current.started) / 1000).toFixed(1)} s`);
     if (id !== null) api.closeQuery(id).catch((e) => setError(String(e)));
   }, []);
@@ -347,7 +370,7 @@ export function SqlTab({ conn, active, onPending }: { conn: ConnConfig; active: 
               </button>
             </>
           )}
-          {columns.length > 0 && <CopyCsvButton csvRef={csvRef} />}
+          {!!current?.columns.length && <CopyCsvButton csvRef={csvRef} />}
           <button aria-pressed={showHistory} onClick={() => setShowHistory(!showHistory)}>
             History
           </button>
@@ -367,15 +390,39 @@ export function SqlTab({ conn, active, onPending }: { conn: ConnConfig; active: 
               Keep {ROW_LIMIT.toLocaleString()} more rows
             </button>
           )}
-          {phase === "open" && !capped && (
+          {current?.truncated && <span>First {current.rows.length.toLocaleString()} rows only. Run this statement alone for all.</span>}
+          {phase === "open" && !capped && current === loading.current && (
             <button onClick={pull} disabled={fetching.current}>
               Fetch more
             </button>
           )}
         </div>
         {error && <pre className="error">{error}</pre>}
+        {error && sets.current.length > 0 && (
+          <div className="error">
+            {conn.kind === "postgres"
+              ? "The results below were read before the error. PostgreSQL undid what this script changed since its last COMMIT."
+              : "The results below were read before the error. Statements before it already ran: outside a transaction, their changes are saved."}
+          </div>
+        )}
+        {sets.current.length > 1 && (
+          <div className="results" role="group" aria-label="Results of the script">
+            {sets.current.map((s, i) => (
+              <button key={s.set} aria-pressed={s === current} onClick={() => setPicked(s.set)}>
+                Result {i + 1} <span className="muted">{s.rows.length.toLocaleString()}{s.truncated ? "+" : ""}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="grid">
-          <Grid columns={columns} rows={rows.current} version={version} onNearEnd={phase === "open" && !capped ? pull : undefined} csvRef={csvRef} />
+          <Grid
+            key={current?.set ?? 0}
+            columns={current?.columns ?? NONE}
+            rows={current?.rows ?? NONE}
+            version={version}
+            onNearEnd={phase === "open" && !capped && current === loading.current ? pull : undefined}
+            csvRef={csvRef}
+          />
         </div>
       </div>
       {showHistory && (

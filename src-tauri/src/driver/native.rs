@@ -13,10 +13,19 @@ use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
 use super::{Cancel, Column, Cursor, Page, Result, Row, Session};
+use crate::backup::split::Splitter;
+
+/// Rows kept of each result set in a script, except the last one if it is read on demand.
+/// The rest is skipped, so one large result does not hold up the statements after it.
+pub const SCRIPT_ROWS: usize = 10_000;
 
 enum Msg {
-    Columns(Vec<Column>),
+    /// A result set starts, or (same `set` again) the header of an empty one is now known.
+    Columns { set: usize, columns: Vec<Column>, more: bool },
     Row(Row),
+    Truncated,
+    /// A statement ended and the script has more.
+    Next,
     Done(u64),
     Err(String),
 }
@@ -109,6 +118,10 @@ impl<C: sqlx::Connection + 'static> Spare<C> {
 pub struct NativeCursor {
     rx: mpsc::Receiver<Msg>,
     columns: Vec<Column>,
+    /// Read from `rx` but belongs to the next page.
+    held: Option<Msg>,
+    set: Option<usize>,
+    more: bool,
     done: bool,
     rows_affected: u64,
     cancel: Arc<NativeCancel>,
@@ -152,6 +165,30 @@ where
         .collect()
 }
 
+/// The statements of `sql`. Only a guide to what the server reports: the script is still sent
+/// in one piece, which Postgres runs as one transaction.
+fn statements<DB: Database>(sql: &str) -> Vec<String> {
+    let mut splitter = match DB::NAME {
+        "MySQL" => Splitter::mysql(sql.as_bytes()),
+        name => Splitter::new(sql.as_bytes(), name == "SQLite"),
+    };
+    std::iter::from_fn(|| splitter.next().ok().flatten()).map(|s| s.sql).collect()
+}
+
+fn first_word(sql: &str) -> String {
+    let sql = sql.trim_start_matches(|c: char| c == '(' || c.is_whitespace());
+    sql.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_uppercase()
+}
+
+/// Statements that always have a result set, so no rows means an empty one.
+fn always_returns(sql: &str) -> bool {
+    matches!(first_word(sql).as_str(), "SELECT" | "VALUES" | "TABLE" | "SHOW")
+}
+
+fn may_return(sql: &str) -> bool {
+    always_returns(sql) || first_word(sql) == "WITH" || sql.to_ascii_uppercase().contains("RETURNING")
+}
+
 #[allow(deprecated)] // fetch_many is the only API that interleaves rows with per-statement results
 pub fn spawn<DB, C>(
     mut conn: C,
@@ -186,9 +223,25 @@ where
                 return;
             }
         }
+        let stmts = statements::<DB>(&sql);
+        // Postgres commits a script when all of it has run. Read it to the end, or its changes
+        // would wait, and hold their locks, until somebody has scrolled through the last result.
+        let to_end = DB::NAME == "PostgreSQL"
+            && stmts.split_last().is_some_and(|(_, before)| before.iter().any(|s| !matches!(first_word(s).as_str(), "SET" | "SHOW")));
+        // A MySQL procedure reports each of its result sets like a statement, and the splitter
+        // cuts up its body, so then results cannot be matched to the statements of the script.
+        let procedure = |s: &String| match first_word(s).as_str() {
+            "CALL" => true,
+            "CREATE" => s.to_ascii_uppercase().contains("BEGIN"),
+            _ => false,
+        };
+        let matched = DB::NAME != "MySQL" || !stmts.iter().any(procedure);
         let mut affected = 0;
-        let mut sent_columns = false;
-        let mut first_set_done = false;
+        // Statements finished so far, rows of the current one, and those that returned none.
+        let mut set = 0;
+        let mut seen = 0;
+        let mut empty = Vec::new();
+        let mut any_set = false;
         let mut failed = None;
         let mut gone = false;
         {
@@ -200,23 +253,43 @@ where
                         break;
                     }
                     Ok(Either::Left(result)) => {
-                        affected += rows_affected(&result);
-                        first_set_done |= sent_columns;
+                        let more = to_end || set + 1 < stmts.len();
+                        if seen == 0 {
+                            let n = rows_affected(&result);
+                            affected += n;
+                            empty.push(set);
+                            if n == 0 && matched && stmts.len() > 1 && stmts.get(set).is_some_and(|s| always_returns(s)) {
+                                any_set = true;
+                                gone = gone || tx.send(Msg::Columns { set, columns: Vec::new(), more }).await.is_err();
+                            }
+                        }
+                        if more {
+                            gone = gone || tx.send(Msg::Next).await.is_err();
+                        }
+                        set += 1;
+                        seen = 0;
                     }
-                    // shortcut: a multi-statement script shows only its first result set.
-                    Ok(Either::Right(_)) if first_set_done || gone => {}
                     Ok(Either::Right(row)) => {
-                        if !sent_columns {
-                            sent_columns = true;
-                            gone = tx.send(Msg::Columns(to_columns(row.columns()))).await.is_err();
+                        let more = to_end || set + 1 < stmts.len();
+                        if seen == 0 {
+                            any_set = true;
+                            gone = gone || tx.send(Msg::Columns { set, columns: to_columns(row.columns()), more }).await.is_err();
                         }
-                        gone = gone || tx.send(Msg::Row(decode_row(&row))).await.is_err();
-                        // Cursor dropped. Outside a savepoint just stop; inside one, finish the
-                        // statement (it is being cancelled) so the savepoint can be closed.
-                        if gone && !savepoint {
-                            return;
-                        }
+                        gone = gone
+                            || if !more || seen < SCRIPT_ROWS {
+                                tx.send(Msg::Row(decode_row(&row))).await.is_err()
+                            } else if seen == SCRIPT_ROWS {
+                                tx.send(Msg::Truncated).await.is_err()
+                            } else {
+                                tx.is_closed()
+                            };
+                        seen += 1;
                     }
+                }
+                // Cursor dropped. Outside a savepoint just stop; inside one, finish the
+                // statement (it is being cancelled) so the savepoint can be closed.
+                if gone && !savepoint {
+                    return;
                 }
             }
         }
@@ -235,10 +308,35 @@ where
             let _ = tx.send(Msg::Err(e)).await;
             return;
         }
-        if !sent_columns {
-            // An empty SELECT still has a header; prepare fails harmlessly for scripts/DML.
-            if let Ok(s) = (&mut *conn).prepare(AssertSqlSafe(sql).into_sql_str()).await {
-                let _ = tx.send(Msg::Columns(to_columns(s.columns()))).await;
+        // An empty result still has a header, which only prepare tells.
+        let mut headers = Vec::new();
+        if stmts.len() <= 1 {
+            if !any_set {
+                headers.push((0, sql));
+            }
+        } else if matched && set == stmts.len() {
+            headers.extend(empty.into_iter().map(|i| (i, stmts[i].clone())).filter(|(_, s)| may_return(s)));
+        }
+        if !headers.is_empty() {
+            // Failing is harmless (say, the script dropped the table), except inside a transaction,
+            // which Postgres would then abort.
+            let guarded = !savepoint || (&mut *conn).execute("SAVEPOINT dbcraft_stmt").await.is_ok();
+            for (set, sql) in headers {
+                if !guarded {
+                    break;
+                }
+                match (&mut *conn).prepare(AssertSqlSafe(sql).into_sql_str()).await {
+                    Ok(s) if !s.columns().is_empty() => {
+                        let _ = tx.send(Msg::Columns { set, columns: to_columns(s.columns()), more: false }).await;
+                    }
+                    Err(_) if savepoint => {
+                        let _ = (&mut *conn).execute("ROLLBACK TO SAVEPOINT dbcraft_stmt").await;
+                    }
+                    _ => {}
+                }
+            }
+            if savepoint && (&mut *conn).execute("RELEASE SAVEPOINT dbcraft_stmt").await.is_err() {
+                mark_broken();
             }
         }
         let _ = tx.send(Msg::Done(affected)).await;
@@ -246,6 +344,9 @@ where
     NativeCursor {
         rx,
         columns: Vec::new(),
+        held: None,
+        set: None,
+        more: false,
         done: false,
         rows_affected: 0,
         cancel: Arc::new(NativeCancel { task: task.abort_handle(), server, broken }),
@@ -333,10 +434,35 @@ where
 impl Cursor for NativeCursor {
     async fn fetch(&mut self, max: usize) -> Result<Page> {
         let mut rows = Vec::new();
+        let mut truncated = false;
+        // This page already holds something of `self.set`.
+        let mut started = false;
         while rows.len() < max && !self.done {
-            match self.rx.recv().await {
-                Some(Msg::Columns(c)) => self.columns = c,
-                Some(Msg::Row(r)) => rows.push(r),
+            let msg = match self.held.take() {
+                Some(m) => Some(m),
+                None => self.rx.recv().await,
+            };
+            match msg {
+                Some(m @ Msg::Columns { .. }) if started => {
+                    self.held = Some(m);
+                    self.more = true;
+                    break;
+                }
+                Some(Msg::Columns { set, columns, more }) => {
+                    (self.set, self.columns, self.more) = (Some(set), columns, more);
+                    started = true;
+                }
+                Some(Msg::Row(r)) => {
+                    rows.push(r);
+                    started = true;
+                }
+                Some(Msg::Truncated) => {
+                    truncated = true;
+                    started = true;
+                }
+                // Hand this result over now: the next statement may run long, or fail.
+                Some(Msg::Next) if started => break,
+                Some(Msg::Next) => {}
                 Some(Msg::Done(n)) => {
                     self.done = true;
                     self.rows_affected = n;
@@ -351,7 +477,15 @@ impl Cursor for NativeCursor {
                 }
             }
         }
-        Ok(Page { columns: self.columns.clone(), rows, done: self.done, rows_affected: self.rows_affected })
+        Ok(Page {
+            set: self.set,
+            columns: self.columns.clone(),
+            rows,
+            more: self.more && !self.done,
+            truncated,
+            done: self.done,
+            rows_affected: self.rows_affected,
+        })
     }
 
     fn canceller(&self) -> Arc<dyn Cancel> {
